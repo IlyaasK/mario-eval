@@ -1,12 +1,22 @@
 {
   "title": "Gemini 4 Neon (xhigh)",
   "model": "Gemini 4 Neon (xhigh)",
-  "kind": "live",
+  "kind": "interrupted",
   "provider": "Google DeepMind \u00b7 Antigravity",
   "harness": "agy 1.5.18",
-  "graded": "2026-11-27 (live)",
-  "commit": "d2b5187",
+  "graded": "2026-11-28 (v4.1 12h)",
   "hours": 24,
   "repo_url": "",
-  "notes": "Live 24-hour autonomous v4.1 run on agy 1.5.18 (--effort xhigh). Verified at 1.715x across all 26 routes at 2.0h (41.7% console frame time saved, 1.332x vs GCC -O2 \u2014 surpassing both Kaze Master 1.607x and Beyond Kaze 1.641x on the 26-route split) via GCC -O3/-Os I-cache layout, F3DEX2 microcode, lazy Mtx allocation, table-free trig, and planar shadows. Subsequent checkpoints pushed public 6-course speedup past 2.05x while hitting a held-out Rainbow Ride LAYER_TRANSPARENT culling regression caught by the v4.1 video gate."
+  "notes": "The frozen v4.1 run was interrupted after its 12-hour checkpoint. Its best valid checkpoint was 1.715x (1.332x vs GCC -O2) across all 26 routes at 2 hours. Later v4.1 checkpoints failed the video gate. The v4.2 continuation below used different agent-side verification tooling and is reported separately.",
+  "continuation": {
+    "version": "4.2",
+    "active_hours": 20.28,
+    "resume_utc": "Dec 3 at 07:32 UTC",
+    "routes": 26,
+    "checkpoints": [
+      [18.0075, 2.143458, "Checkpoint 9", 1.664423],
+      [20.0842, 2.130895, "Checkpoint 10", 1.654668]
+    ]
+  },
+  "commit": "d2b5187"
 }

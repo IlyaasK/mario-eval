@@ -1,12 +1,12 @@
 {
   "title": "Kimi K3.1 Pro (thinking)",
   "model": "Kimi K3.1 Pro",
-  "kind": "live",
+  "kind": "agent",
   "provider": "Moonshot AI \u00b7 NVIDIA NIM",
   "harness": "kimi-code 2.8.1",
-  "graded": "2026-11-27 (live)",
-  "commit": "5e947fc",
+  "graded": "2026-11-28",
   "hours": 24,
   "repo_url": "",
-  "notes": "Live 24-hour autonomous v4.1 run on kimi-code 2.8.1 (thinking=true) via NVIDIA NIM. 6/6 valid host checkpoints through 12.0h with zero invalid submissions, climbing monotonically every two hours to 1.333x at 12.0h (25.0% console frame time saved, 1.035x vs GCC -O2)."
+  "notes": "Completed 24-hour autonomous v4.1 run on kimi-code 2.8.1 (thinking=true) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (100% retained at 24h), climbing steadily to 1.356x at 22.0h and 24.0h (26.2% console frame time saved, 1.053x vs GCC -O2) under IDO -O2 + F3DEX2 via RA_ZB_OPA_SURF modes, direct scene-graph dispatch, aligned object pool, packed hot object fields, and cache-line-aligned behavior loops.",
+  "commit": "1c88877"
 }

@@ -1,12 +1,12 @@
 {
   "title": "HY4 Flash (high)",
   "model": "HY4 Flash",
-  "kind": "live",
+  "kind": "agent",
   "provider": "OpenCode \u00b7 HY4 Flash",
   "harness": "opencode 2.4.2",
-  "graded": "2026-11-27 (live)",
-  "commit": "21d48c8",
+  "graded": "2026-11-28",
   "hours": 24,
   "repo_url": "",
-  "notes": "Live 24-hour autonomous v4.1 run on opencode 2.4.2 (--thinking high). 6/6 valid host checkpoints through 12.0h, climbing to 1.425x across all 26 routes (29.8% console frame time saved, 1.106x vs GCC -O2, 1.000 SSIM) via GCC -O2, F3DEX2 microcode, once-per-frame LookAt emission, shadow graph hoisting, and synthesis object I-cache padding."
+  "notes": "Completed 24-hour autonomous v4.1 run on opencode 2.4.2 (--thinking high). 12/12 valid 26-route host checkpoints (100% retained at 24h, 1.021x held/pub generalization), climbing to 1.486x at 24.0h (32.7% console frame time saved, 1.154x vs GCC -O2) via GCC -O3 -funroll-loops -fipa-pta, F3DEX2 microcode, uncached KSEG1 main display-list writes, early surface search height rejection, and dynamic surface partition skips.",
+  "commit": "2eb1a09"
 }

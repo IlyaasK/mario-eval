@@ -588,7 +588,7 @@ def export_clips(out):
     return kept
 
 
-AGENT_KINDS = ("agent", "trial", "live")
+AGENT_KINDS = ("agent", "trial", "live", "interrupted")
 REF_SPECS = [
     (EXPERT_REF, "Kaze master reference", "Kaze master", "human",
      "Kaze Emanuar's and ultrasm64's published Super Mario 64 optimizations, reconstructed on the vanilla decompilation."),
@@ -597,6 +597,7 @@ REF_SPECS = [
 ]
 KIND_TAG = {
     "agent": ("agent", "valid"), "trial": ("trial run", "trial"), "live": ("live · in progress", "trial"),
+    "interrupted": ("interrupted", "trial"),
     "human": ("human ref", "valid"), "compiler": ("compiler", "ref"), "baseline": ("baseline", "ref"),
 }
 REF_COLORS = {"human": "#2ed573", "compiler": "#ffb000", "baseline": "#8a849f"}
@@ -739,6 +740,7 @@ def build_board(trial_rows, agent_runs):
             "vs_o2": p.get("vs_o2_speedup") if valid else None, "fps": mean_fps(s) if valid else None,
             "units": unit_speedups(s) if valid else {}, "summary": s, "points": points, "checkpoints": cps,
             "analytics": traj.get("run_analytics") or {},
+            "continuation": r["meta"].get("continuation"),
             "end_h": max([c["elapsed_hours"] for c in cps] + [0.0]), "color": next(color),
         })
     by_slug = {slug: s for slug, _t, _p, s in trial_rows if s.get("workload_set") == cohort}
@@ -831,8 +833,8 @@ def monotone_cubic_svg_path(raw_xy):
     return "".join(segs)
 
 
-def speedup_svg(agents, refs, div):
-    """Best valid console speedup over wall-clock hours, divided by `div`, with reference lines."""
+def speedup_svg(agents, refs, div, *, checkpoint_only=False):
+    """Console speedup over active hours; optionally plot only observed grades."""
     W, H, L, R, T, B = 760, 340, 50, 176, 14, 46
     pw, ph = W - L - R, H - T - B
     vals = [1.0 / div] + [e["speedup"] / div for e in refs] + [pt[1] / div for e in agents for pt in e["points"]]
@@ -847,7 +849,7 @@ def speedup_svg(agents, refs, div):
     def y(v):
         return T + (1.0 - (v - lo) / (hi - lo)) * ph
 
-    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Console speedup over wall-clock hours">']
+    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Console speedup over active hours">']
     t = lo
     while t <= hi + 1e-9:
         out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>'
@@ -855,7 +857,7 @@ def speedup_svg(agents, refs, div):
         t += step
     for hr in (0, 6, 12, 18, 24):
         out.append(f'<text class="ax" x="{x(hr):.1f}" y="{T + ph + 18}" text-anchor="middle">{"0M" if hr == 0 else f"{hr}H"}</text>')
-    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">WALL-CLOCK</text>')
+    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">ACTIVE HOURS</text>')
     labels = []
     for e in refs:
         v, col = e["speedup"] / div, REF_COLORS[e["kind"]]
@@ -866,13 +868,13 @@ def speedup_svg(agents, refs, div):
     base_v = 1.0 / div
     for e in agents:
         col, samples = e["color"], sorted(e["points"], key=lambda pt: pt[0])
-        best, steps = base_v, [(0.0, base_v)]
+        best, steps = base_v, [] if checkpoint_only else [(0.0, base_v)]
         for pt in samples:
             hr, sp = pt[0], pt[1]
             best = max(best, sp / div)
             steps.append((hr, best))
         end_hr = max(e["end_h"], steps[-1][0])
-        if end_hr > steps[-1][0] + 0.05:
+        if not checkpoint_only and end_hr > steps[-1][0] + 0.05:
             steps.append((end_hr, steps[-1][1]))
         d = monotone_cubic_svg_path([(x(hr), y(v)) for hr, v in steps])
         out.append(f'<g class="series" data-series="{esc(e["slug"])}">')
@@ -1085,6 +1087,32 @@ def speedup_chart(board, only=None, title=""):
     return chart_html(views, title)
 
 
+def continuation_html(board, only=None):
+    panels = []
+    for entry in board["entries"]:
+        run = entry.get("continuation")
+        if not run or only not in (None, entry["slug"]):
+            continue
+        checkpoints = run["checkpoints"]
+        best = max(checkpoints, key=lambda c: c[1])
+        latest = max(checkpoints)
+        series = {**entry, "short": "Best valid", "points": [c[:3] for c in checkpoints],
+                  "end_h": latest[0]}
+        chart = chart_html([("vanilla", "Speedup (×)",
+                             speedup_svg([series], [], 1.0, checkpoint_only=True))],
+                           "Verified checkpoints · best-so-far line")
+        panels.append(f"""<section id="{esc(entry['slug'])}-continuation">
+<h2 class="px-h">{esc(entry['name'])} · v{esc(run['version'])} continuation</h2>
+<p>Quota-paused at <b>{run['active_hours']:.2f} of 24 active hours</b>;
+scheduled to resume {esc(run['resume_utc'])}. This provisional trial is not ranked
+with the frozen v4.1 runs.</p>
+<p>Latest host grade: <b>{latest[1]:.3f}&times;</b> ({latest[3]:.3f}&times; vs GCC -O2)
+at {latest[0]:.2f}h. Best: <b>{best[1]:.3f}&times;</b> at {best[0]:.2f}h.
+Both passed all {run['routes']} routes.</p>
+{chart}</section>""")
+    return "".join(panels)
+
+
 def bar_pct(sp, top):
     if sp < 1.0:
         return 2.0
@@ -1222,7 +1250,10 @@ def agent_diag_strip_html(e, kaze_saved=None):
     f_pass = a.get("final_routes_passed")
     f_tot = a.get("final_routes_total") or len((e.get("summary") or {}).get("workloads", {})) or 26
     is_live = a.get("final_working_tree_valid") is None or e.get("kind") == "live"
-    if is_live:
+    if e["kind"] == "interrupted":
+        ret_val = '<span class="dv warn">Interrupted</span>'
+        ret_sub = f'Last graded at {e["end_h"]:.1f}h; no 24h grade'
+    elif is_live:
         vc = a.get("host_checkpoints_valid", 0)
         tc = a.get("host_checkpoints_total", 0)
         ret_val = f'<span class="dv ok">{e.get("end_h", 0.0):.0f}h / 24h live</span>'
@@ -1264,7 +1295,9 @@ def diagnostic_ruler_table_html(board):
                 if overfit >= 0.05 and max_pub else '<span class="pos">0.00&times;</span>')
         ft = a.get("final_routes_total") or b_routes
         is_live = a.get("final_working_tree_valid") is None or e.get("kind") == "live"
-        if is_live:
+        if e["kind"] == "interrupted":
+            ret_s = f'Interrupted ({e["end_h"]:.1f}h)'
+        elif is_live:
             ret_s = f'<span class="pos">live</span> <span class="muted">({e.get("end_h", 0.0):.0f}h / 24h)</span>'
         elif a.get("final_working_tree_valid"):
             ret_s = f'<span class="pos">100%</span> <span class="muted">({ft}/{ft})</span>'
@@ -1617,6 +1650,7 @@ def build_index(out, board, sm64_rows, post_items, clips):
 <div class="sec-head-row"><h2 class="px-h">Leaderboard</h2><a class="mini-btn" href="{BASE}/leaderboard/">Full leaderboard &rarr;</a></div>
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
+{continuation_html(board)}
 
 <h2 class="px-h">Scoring</h2>
 <div class="box">
@@ -1760,6 +1794,7 @@ unit it is the maximum of. Expand an entry for per-course frame times.</p>
 {diagnostic_ruler_table_html(board)}
 <h2 class="px-h">Score over time</h2>
 {speedup_chart(board, title=f"Best valid host grade &middot; {board['routes']} routes")}
+{continuation_html(board)}
 {bands_html(sm64_rows)}
 <h2 class="px-h">Reference ladder</h2>
 <p class="muted">Each rung is one known patch on the clean game, graded on the 6 public courses. Switch profiles to rank by a
@@ -1793,7 +1828,9 @@ def build_model(out, e, board):
     valid_cps = sum(1 for c in e["checkpoints"] if c.get("status") == "valid")
     a = e.get("analytics") or {}
     cs_pct = 100.0 * float(a.get("peak_valid_cost_saved") or e.get("cost_saved") or 0.0)
-    if a.get("final_working_tree_valid") is None or e.get("kind") == "live":
+    if e["kind"] == "interrupted":
+        ret_lbl = "Not graded (interrupted)"
+    elif a.get("final_working_tree_valid") is None or e.get("kind") == "live":
         ret_lbl = f'live ({e["end_h"]:.0f}h / 24h)'
     else:
         ret_lbl = "100% (valid)" if a.get("final_working_tree_valid") else "0% (rescued)"
@@ -1835,7 +1872,7 @@ def build_model(out, e, board):
 <a class="back" href="{BASE}/leaderboard/">&larr; Leaderboard</a>
 <div class="model-head">
   <div><h1 class="px-h">{esc(e["name"])}</h1><div class="model-meta">{meta}</div>
-  <div class="model-stats"><div><span>Wall clock</span><b>{e["end_h"]:.1f}h</b></div>
+  <div class="model-stats"><div><span>Last grade</span><b>{e["end_h"]:.1f} active h</b></div>
   <div><span>Checkpoints</span><b>{valid_cps}/{len(e["checkpoints"])} valid</b></div>
   <div><span>Cost saved</span><b>{cs_pct:.1f}%</b></div>
   <div><span>24h retention</span><b>{ret_lbl}</b></div></div></div>
@@ -1848,6 +1885,7 @@ def build_model(out, e, board):
 <div data-tabpane="overview">
 <div class="box"><div class="box-title">About this candidate</div><p>{esc(e["note"])}</p>{agent_diag_strip_html(e, kaze_saved=board.get("kaze_saved"))}</div>
 {speedup_chart(board, only=e["slug"], title="Score trajectory")}
+{continuation_html(board, only=e["slug"])}
 <div class="box"><div class="box-title">Units</div>{unit_bars(e["units"], top)}
 <p class="small muted">Speedup of each unit's busy time over the 1996 build (geometric mean over routes). The console
 score follows the busiest unit in each frame.</p></div>

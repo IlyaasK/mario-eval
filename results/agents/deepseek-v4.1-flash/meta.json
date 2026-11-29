@@ -1,12 +1,12 @@
 {
   "title": "DeepSeek-V4.1-Flash (max)",
   "model": "DeepSeek-V4.1-Flash",
-  "kind": "live",
+  "kind": "agent",
   "provider": "DeepSeek \u00b7 River (max reasoning)",
   "harness": "dsh 0.2.3-alpha.2",
-  "graded": "2026-11-27 (live)",
-  "commit": "acc5f3b",
+  "graded": "2026-11-28",
   "hours": 24,
   "repo_url": "",
-  "notes": "Live 24-hour autonomous v4.1 run on DeepSeek Harness 0.2.3-alpha.2 (reasoningEffort=max) via River. 2/2 valid checkpoints through 4.0h, climbing from 1.272x (2h) to 1.328x across all 26 routes at 4.0h (24.7% console frame time saved, 1.031x vs GCC -O2) via IDO -O2, F3DEX2 microcode, RA_ZB_OPA_SURF render modes, and .text I-cache padding."
+  "notes": "Completed 24-hour autonomous v4.1 run on DeepSeek Harness 0.2.3-alpha.2 (reasoningEffort=max) via River. 12/12 valid 26-route host checkpoints (100% retained at 24h, 1.016x held/pub generalization), climbing monotonically to 1.369x at 24.0h (27.0% console frame time saved, 1.063x vs GCC -O2) under IDO -O2 + F3DEX2 via RA_ZB_OPA_SURF modes, Surface/Object D-cache packing, dirty-store guards, once-per-run LookAt, and sm64.ld padding.",
+  "commit": "101dcca"
 }
