@@ -2053,6 +2053,9 @@ def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(SITE / "style.css", out / "style.css")
+    blog_assets = SITE / "assets" / "blog"
+    if blog_assets.is_dir():
+        shutil.copytree(blog_assets, out / "assets" / "blog", dirs_exist_ok=True)
     clips = export_clips(out)
     sm64_rows = load_cal(SM64_CAL, SM64_PATCHES)
     trial_rows = load_cal(SM64_TRIAL_CAL, SM64_PATCHES)

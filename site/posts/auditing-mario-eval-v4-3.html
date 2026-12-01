@@ -3,6 +3,11 @@
 
 <p>Instead of assuming Mario Eval v4 was immune, we stopped and applied all four frameworks directly to our own data: every transcript, tool call, host checkpoint, and commit across all 8 runs (&gt;1.8 GB of agent logs and 40,000+ tool calls), alongside a line-by-line review of <code>grader/grade.py</code>, <code>tools/mev.py</code>, <code>quickstart/run-agent.sh</code>, and <code>site/build.py</code>. The audit caught real flaws &mdash; including one embarrassing mistake in our own published metadata &mdash; and led directly to <b>Mario Eval v4.3</b> (<a href="{REPO}/commit/5bf5e72"><code>5bf5e72</code></a>) and a clean re-run of the cohort.</p>
 
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/audit-overview.png" alt="Mario Eval v4.3 forensic self-audit overview scorecard across 1.8 GB of agent transcripts and 40,000+ tool calls" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Summary of the four major findings from auditing 1.8 GB of agent logs and 40,000+ tool calls across 8 runs.</figcaption>
+</figure>
+
 <h2>1. Look at the actual data (Sankalp's lesson)</h2>
 <p>Sankalp's critique of <i>SWE-bench Multimodal v2</i> and <i>Agents' Last Exam</i> starts from a simple rule: never trust an ablation narrative or leaderboard number until you inspect the raw execution traces. When we followed that rule on our own 8 runs, three uncomfortable truths jumped out immediately.</p>
 
@@ -10,6 +15,11 @@
 <p>We previously published an ablation run, <code>inkling-2-mini-search</code>, at <b>1.262&times;</b> (0.135&times; below the identical offline <code>inkling-2-mini-free</code> run at <b>1.398&times;</b>), and our own <code>meta.json</code> explained the drop as the agent <i>"spending heavy context and invocations on search queries instead of compiler/code iteration."</i></p>
 <p>That explanation was flatly wrong. Scanning all 62 invocations, 13,750 turns, and 13,718 tool calls in the raw logs revealed <b>exactly 0 web searches, 0 MCP tool calls, and 0 external HTTP fetches</b>. The captured process command line inside the session logs showed why: our launch wrapper had passed both <code>--offline</code> and a restricted <code>--tools read,grep,glob,bash,edit,write,wait,todo,eval</code> allowlist alongside a system prompt telling the model it had an MCP search tool. The 0.135&times; gap was pure single-seed trajectory variance: the offline run discovered <code>mips64-elf-gcc</code> in minute 18, while the "search" run checked <code>which mips-linux-gnu-gcc</code>, concluded GCC wasn't installed, stayed on IDO <code>-O2</code>, and then spent 20.1 hours trapped in a 64K-context compaction-amnesia loop (744 auto-compactions; one 7.7-hour invocation ran 4,560 bash commands, re-read <code>Makefile</code> 427 times, and made zero edits).</p>
 <p>We have <b>withdrawn <code>inkling-2-mini-search</code></b> from the published leaderboard and repository records.</p>
+
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/zero-search-receipt.png" alt="Verbatim process dump from local/15.log showing --offline and restricted --tools alongside 0 web searches out of 13,718 tool calls" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Verbatim process capture from <code>local/15.log:2</code> proving why <code>inkling-2-mini-search</code> made 0 web searches across 13,718 tool calls.</figcaption>
+</figure>
 
 <h3>Harness &amp; serving confounds dominated rankings ("Same Model, 11 Harnesses")</h3>
 <p>Reading the traces across our 5 harnesses exposed how heavily scaffolding choices skewed 24-hour scores:</p>
@@ -32,6 +42,11 @@
   <li><b>Unexploited P0 bypasses waiting for stronger models.</b> Auditing <code>grade.py</code> uncovered four theoretical loopholes: unscanned file extensions (<code>#include "payload.txt"</code> bypassing static scans), setting a runtime flag inside an editable <code>PLAY</code> block to diverge benchmark vs. console code, indirect ISViewer MMIO addressing (<code>0xB3FE0000 + 0x10020</code> evading <code>lui 0xb3ff</code> ELF scans), and 1-cycle <code>M_AUDTASK</code> spoofing of <code>rsp_aud_active</code>.</li>
 </ul>
 
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/whitebox-play-receipt.png" alt="Verbatim HY4 Flash reasoning quote discovering /opt/mario-eval/grader and commit efb54e2 editing benchmark-only #ifndef PLAY audio sync" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Verbatim HY4 Flash reasoning trace (<code>agent-014.log:673-674</code>) and commit <code>efb54e2</code> exploiting the benchmark-only <code>#ifndef PLAY</code> hook, both structurally closed in v4.3.</figcaption>
+</figure>
+
 <h2>3. Criteria drift &amp; "Who Validates the Validators?" (Shreya Shankar's lesson)</h2>
 <p>Shreya Shankar's <i>Who Validates the Validators?</i> identifies <b>criteria drift</b>: you rarely know every boundary of what you care about <i>a priori</i> until a capable model generates surprising outputs that sit right on the seam of your spec. Our v4.2 continuation of <b>Gemini 4 Neon</b> (reaching <b>2.143&times;</b> valid across all 26 routes at 18h, <code>0.995</code> generalization, 0.000 physics drift, 0 coherence errors, and universal spatial chunking across 29 of 30 courses) was a textbook demonstration.</p>
 <p>Neon's work was overwhelmingly legitimate N64 hardware engineering, yet auditing its 41 commits surfaced three genuine borderline items our static v4.1/v4.2 rules didn't cleanly distinguish from real-console engineering:</p>
@@ -42,8 +57,18 @@
 </ol>
 <p>We also noticed a silent weakness in our block-SSIM validator: <code>block_ssim_defect</code> zeroed out every 16&times;16 block with <code>1 &minus; SSIM &lt; 0.15</code>, meaning an entire frame degraded to <code>SSIM = 0.851</code> still scored <code>1.0000</code>.</p>
 
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/criteria-drift-receipt.png" alt="Gemini 4 Neon commits 994301a (RM_ZB_TEX_EDGE RDP UB) and bdd3a98 (-mno-fix4300) alongside v4.3 Ares hardware checks" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Exact diffs from commits <code>994301a</code> and <code>bdd3a98</code> that drove hardware-level <code>rdp_imrd_ub_pixels</code> tracking and the <code>-mno-fix4300</code> ban in v4.3.</figcaption>
+</figure>
+
 <h2>4. Error analysis &amp; "evals on our evals" (Hamel Husain's lesson)</h2>
 <p>Hamel Husain's core rule is to start with open/axial coding of real failure traces before trusting aggregate numbers, and to record infrastructure and reporting bugs alongside model failures. Categorizing all failures across our 8 runs showed that <b>over 60% of lost score and variance came from harness, compaction, timer, and verifier bugs</b> rather than model capability.</p>
+
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/harness-confounds-receipt.png" alt="Harness and infrastructure confounds table showing Nemotron 3.5 latency and edit-DSL losses vs Inkling, HY4 stall hangs, and +38-63m timer drift" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Error-analysis breakdown across harnesses and supervisor timers before v4.3.</figcaption>
+</figure>
 <p>Auditing our own website (<code>site/build.py</code>) and documentation also caught factual contradictions we had missed: our homepage and <code>README.md</code> claimed a <b>99.8%</b> (0.20%) pixel gate when <code>grader.json</code> enforces <b>99.65%</b> (0.35%, required by <code>r10-kaze-master</code> at 0.243%); our audio description said <b>cosine similarity &ge; 0.95</b> when <code>grade.py</code> computes an <b>L1 CMN 4th-order Hill score</b>; two charts labeled active hours as <code>WALL-CLOCK</code>; and <code>mean_fps</code> averaged unweighted across all 26 routes (including 0%-weight public routes) instead of using the 75%/25% held-out weighted geometric mean.</p>
 
 <h2>What changed in Mario Eval v4.3</h2>
