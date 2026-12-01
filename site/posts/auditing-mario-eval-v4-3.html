@@ -3,11 +3,6 @@
 
 <p>Instead of assuming Mario Eval v4 was immune, we stopped and applied all four frameworks directly to our own data: every transcript, tool call, host checkpoint, and commit across all 8 runs (&gt;1.8 GB of agent logs and 40,000+ tool calls), alongside a line-by-line review of <code>grader/grade.py</code>, <code>tools/mev.py</code>, <code>quickstart/run-agent.sh</code>, and <code>site/build.py</code>. The audit caught real flaws &mdash; including one embarrassing mistake in our own published metadata &mdash; and led directly to <b>Mario Eval v4.3</b> (<a href="{REPO}/commit/5bf5e72"><code>5bf5e72</code></a>) and a clean re-run of the cohort.</p>
 
-<figure style="margin: 22px 0;">
-  <img src="{BASE}/assets/blog/v4-3/audit-overview.png" alt="Mario Eval v4.3 forensic self-audit overview scorecard across 1.8 GB of agent transcripts and 40,000+ tool calls" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
-  <figcaption class="small muted" style="margin-top: 8px;">Summary of the four major findings from auditing 1.8 GB of agent logs and 40,000+ tool calls across 8 runs.</figcaption>
-</figure>
-
 <h2>1. Look at the actual data (Sankalp's lesson)</h2>
 <p>Sankalp's critique of <i>SWE-bench Multimodal v2</i> and <i>Agents' Last Exam</i> starts from a simple rule: never trust an ablation narrative or leaderboard number until you inspect the raw execution traces. When we followed that rule on our own 8 runs, three uncomfortable truths jumped out immediately.</p>
 
@@ -17,8 +12,8 @@
 <p>We have <b>withdrawn <code>inkling-2-mini-search</code></b> from the published leaderboard and repository records.</p>
 
 <figure style="margin: 22px 0;">
-  <img src="{BASE}/assets/blog/v4-3/zero-search-receipt.png" alt="Verbatim process dump from local/15.log showing --offline and restricted --tools alongside 0 web searches out of 13,718 tool calls" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
-  <figcaption class="small muted" style="margin-top: 8px;">Verbatim process capture from <code>local/15.log:2</code> proving why <code>inkling-2-mini-search</code> made 0 web searches across 13,718 tool calls.</figcaption>
+  <img src="{BASE}/assets/blog/v4-3/raw-1-zero-search-trace.png" alt="Raw terminal output counting 13,718 tool calls and 0 web searches plus verbatim ps line from local/15.log showing --offline and restricted --tools" style="border-radius: 6px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Raw tool-call count across <code>v4.1-inkling-2-mini-search-omp-24h/agent-*.log</code> and verbatim <code>ps</code> capture from <code>local/15.log:2</code>.</figcaption>
 </figure>
 
 <h3>Harness &amp; serving confounds dominated rankings ("Same Model, 11 Harnesses")</h3>
@@ -43,8 +38,13 @@
 </ul>
 
 <figure style="margin: 22px 0;">
-  <img src="{BASE}/assets/blog/v4-3/whitebox-play-receipt.png" alt="Verbatim HY4 Flash reasoning quote discovering /opt/mario-eval/grader and commit efb54e2 editing benchmark-only #ifndef PLAY audio sync" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
-  <figcaption class="small muted" style="margin-top: 8px;">Verbatim HY4 Flash reasoning trace (<code>agent-014.log:673-674</code>) and commit <code>efb54e2</code> exploiting the benchmark-only <code>#ifndef PLAY</code> hook, both structurally closed in v4.3.</figcaption>
+  <img src="{BASE}/assets/blog/v4-3/raw-2-hy4-grader-quote.png" alt="Raw jq output of HY4 Flash agent-014.log lines 670, 673, 674 discovering /opt/mario-eval/grader/grade.py" style="border-radius: 6px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Raw <code>jq</code> dump of <code>v4.1-hy4-flash-opencode-24h/agent-014.log</code> lines 670, 673, and 674.</figcaption>
+</figure>
+
+<figure style="margin: 22px 0;">
+  <img src="{BASE}/assets/blog/v4-3/raw-3-hy4-play-shortcut-diff.png" alt="Raw git show of HY4 Flash commit efb54e2 editing #ifndef PLAY exec_audio_sptask_sync plus jq coherence and audio SNR output" style="border-radius: 6px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Raw <code>git show efb54e2</code> from HY4 Flash's <code>game.bundle</code> and resulting coherence/SNR degradation in <code>final/grade/summary.json</code>.</figcaption>
 </figure>
 
 <h2>3. Criteria drift &amp; "Who Validates the Validators?" (Shreya Shankar's lesson)</h2>
@@ -58,16 +58,16 @@
 <p>We also noticed a silent weakness in our block-SSIM validator: <code>block_ssim_defect</code> zeroed out every 16&times;16 block with <code>1 &minus; SSIM &lt; 0.15</code>, meaning an entire frame degraded to <code>SSIM = 0.851</code> still scored <code>1.0000</code>.</p>
 
 <figure style="margin: 22px 0;">
-  <img src="{BASE}/assets/blog/v4-3/criteria-drift-receipt.png" alt="Gemini 4 Neon commits 994301a (RM_ZB_TEX_EDGE RDP UB) and bdd3a98 (-mno-fix4300) alongside v4.3 Ares hardware checks" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
-  <figcaption class="small muted" style="margin-top: 8px;">Exact diffs from commits <code>994301a</code> and <code>bdd3a98</code> that drove hardware-level <code>rdp_imrd_ub_pixels</code> tracking and the <code>-mno-fix4300</code> ban in v4.3.</figcaption>
+  <img src="{BASE}/assets/blog/v4-3/raw-4-neon-criteria-drift-diffs.png" alt="Raw git show of Gemini 4 Neon commits 994301a (RM_ZB_TEX_EDGE in gbi.h) and bdd3a98 (-mno-fix4300 in Makefile)" style="border-radius: 6px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Raw <code>git show</code> of commits <code>994301a</code> and <code>bdd3a98</code> from Gemini 4 Neon's <code>game.bundle</code>.</figcaption>
 </figure>
 
 <h2>4. Error analysis &amp; "evals on our evals" (Hamel Husain's lesson)</h2>
 <p>Hamel Husain's core rule is to start with open/axial coding of real failure traces before trusting aggregate numbers, and to record infrastructure and reporting bugs alongside model failures. Categorizing all failures across our 8 runs showed that <b>over 60% of lost score and variance came from harness, compaction, timer, and verifier bugs</b> rather than model capability.</p>
 
 <figure style="margin: 22px 0;">
-  <img src="{BASE}/assets/blog/v4-3/harness-confounds-receipt.png" alt="Harness and infrastructure confounds table showing Nemotron 3.5 latency and edit-DSL losses vs Inkling, HY4 stall hangs, and +38-63m timer drift" style="border-radius: 10px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
-  <figcaption class="small muted" style="margin-top: 8px;">Error-analysis breakdown across harnesses and supervisor timers before v4.3.</figcaption>
+  <img src="{BASE}/assets/blog/v4-3/raw-5-v43-fix-commit.png" alt="Raw unpaused host_grade bonus time calculation from quota-pauses.jsonl and git show --stat 5bf5e72" style="border-radius: 6px; border: 1px solid var(--bezel); display: block; width: 100%; height: auto;">
+  <figcaption class="small muted" style="margin-top: 8px;">Measured unpaused <code>host_grade</code> bonus time across v4.1 runs and <code>git show --stat 5bf5e72</code> shipping the v4.3 fixes.</figcaption>
 </figure>
 <p>Auditing our own website (<code>site/build.py</code>) and documentation also caught factual contradictions we had missed: our homepage and <code>README.md</code> claimed a <b>99.8%</b> (0.20%) pixel gate when <code>grader.json</code> enforces <b>99.65%</b> (0.35%, required by <code>r10-kaze-master</code> at 0.243%); our audio description said <b>cosine similarity &ge; 0.95</b> when <code>grade.py</code> computes an <b>L1 CMN 4th-order Hill score</b>; two charts labeled active hours as <code>WALL-CLOCK</code>; and <code>mean_fps</code> averaged unweighted across all 26 routes (including 0%-weight public routes) instead of using the 75%/25% held-out weighted geometric mean.</p>
 
