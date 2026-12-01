@@ -337,7 +337,7 @@ index b71c407..f1acd90 100644
  
  namespace ares::Nintendo64 {
  
-@@ -60,7 +61,357 @@ auto RDP::power(bool reset) -> void {
+@@ -60,7 +61,369 @@ auto RDP::power(bool reset) -> void {
    fillRectangle_ = {};
    io.bist = {};
    io.test = {};
@@ -533,6 +533,7 @@ index b71c407..f1acd90 100644
 +        }
 +        fillCycles += sc;
 +        if(state.imageRead) fillImRdCycles += sc;
++        if(state.imrdUb) imrdUbPixels += px;
 +        if(state.cycleType == 1) fill2CycleCycles += sc;
 +        if(state.zMode == 3) fillDecalCycles += sc;
 +        cycles += sc;
@@ -609,6 +610,17 @@ index b71c407..f1acd90 100644
 +    state.zCompare     = (words[1] & (1u << 4)) != 0;
 +    state.zSourcePrim  = (words[1] & (1u << 2)) != 0;
 +    state.alphaCompare = words[1] & 3u;
++    {
++      bool activeMem = false;
++      if(state.cycleType == 0) {
++        u32 m1a = (words[1] >> 30) & 3u, m2a = (words[1] >> 22) & 3u, m2b = (words[1] >> 18) & 3u;
++        activeMem = (m1a == 1u || m2a == 1u || m2b == 1u);
++      } else if(state.cycleType == 1) {
++        u32 m1a = (words[1] >> 28) & 3u, m2a = (words[1] >> 20) & 3u, m2b = (words[1] >> 16) & 3u;
++        activeMem = (m1a == 1u || m2a == 1u || m2b == 1u);
++      }
++      state.imrdUb = (state.cycleType <= 1) && !state.imageRead && (state.forceBlend || state.cvgXAlpha) && activeMem;
++    }
 +  } break;
 +
 +  case 0x30: { // LoadTLUT
@@ -699,7 +711,7 @@ diff --git i/ares/n64/rdp/rdp.hpp w/ares/n64/rdp/rdp.hpp
 index d0b5773..c2fd8c8 100644
 --- i/ares/n64/rdp/rdp.hpp
 +++ w/ares/n64/rdp/rdp.hpp
-@@ -354,6 +354,61 @@ struct RDP : Thread, Memory::RCP<RDP> {
+@@ -354,6 +354,63 @@ struct RDP : Thread, Memory::RCP<RDP> {
  
    } io{*this};
  
@@ -719,6 +731,7 @@ index d0b5773..c2fd8c8 100644
 +    u64 triangles = 0;       // Triangle primitives (0x08..0x0f)
 +    u64 rectangles = 0;      // Fill/Texture rectangle primitives (0x24, 0x25, 0x36)
 +    u64 pixels = 0;          // Scissor-clipped covered pixels across all spans
++    u64 imrdUbPixels = 0;    // Pixels rasterized with IM_RD=0 while FORCE_BL/CVG_X_ALPHA blender reads CLR_MEM/A_MEM
 +    u64 zRejectedPixels = 0; // Pixels rejected by hardware Z-compare (skips color/Z writes)
 +    u64 rdramPageMisses = 0; // 2 KB RDRAM row misses across the four 1 MB banks
 +    u64 tmemLoads = 0;       // LoadBlock + LoadTile + LoadTLUT count
@@ -751,6 +764,7 @@ index d0b5773..c2fd8c8 100644
 +      bool zSourcePrim = false;
 +      bool cvgXAlpha = false;
 +      bool forceBlend = false;
++      bool imrdUb = false;
 +      bool interlace = false;
 +      bool keepOdd = false;
 +    } state;

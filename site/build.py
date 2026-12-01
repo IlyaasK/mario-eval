@@ -225,18 +225,42 @@ def load_agent_runs():
     return runs
 
 
+def _weighted_console_ms(wls, use_baseline=False):
+    """Section-weighted geometric mean of est_console_ms across held-out routes
+    (75% scripted, 25% mash) when held-out routes exist, else across public routes."""
+    scripted, mash, public = [], [], []
+    for wid, w in wls.items():
+        m = w.get("metrics", {})
+        ms = m.get("est_console_ms") or m.get("frame_ms")
+        if not ms or float(ms) <= 0:
+            continue
+        val = float(ms)
+        if use_baseline:
+            r = (w.get("ratios") or {}).get("est_console_ms")
+            if not r or float(r) <= 0:
+                continue
+            val = val / float(r)
+        if wid in SM64_COURSES:
+            public.append(val)
+        elif wid.startswith("heldout-mash-"):
+            mash.append(val)
+        else:
+            scripted.append(val)
+    if scripted and mash:
+        return math.exp(0.75 * math.log(geomean(scripted)) + 0.25 * math.log(geomean(mash)))
+    if scripted:
+        return geomean(scripted)
+    if mash:
+        return geomean(mash)
+    return geomean(public) if public else None
+
+
 def mean_fps(s):
-    wls = list(s.get("workloads", {}).values())
+    wls = s.get("workloads", {})
     if not wls:
         return None
-    vals = []
-    for w in wls:
-        m = w.get("metrics", {})
-        if "est_fps" in m:
-            vals.append(float(m["est_fps"]))
-        elif "frame_ms" in m and m["frame_ms"] > 0:
-            vals.append(1000.0 / float(m["frame_ms"]))
-    return sum(vals) / len(vals) if vals else None
+    ms = _weighted_console_ms(wls, use_baseline=False)
+    return (1000.0 / ms) if (ms and ms > 0) else None
 
 
 def primary_profile(s):
@@ -629,11 +653,16 @@ def score_color(sp):
 def unit_speedups(s):
     wls = list(s.get("workloads", {}).values())
     profs = s.get("profiles", {})
+    ruler_sub = ((s.get("capability_ruler") or {}).get("subsystem_speedups") or {})
     out = {}
     for key, _ in BAR_UNITS:
-        prof = profs.get(BAR_UNIT_PROFILES.get(key, ""))
-        if prof and prof.get("speedup") is not None:
+        prof_name = BAR_UNIT_PROFILES.get(key, "")
+        prof = profs.get(prof_name)
+        if prof and prof.get("valid") and prof.get("speedup") and float(prof["speedup"]) > 0:
             out[key] = float(prof["speedup"])
+            continue
+        if prof_name and ruler_sub.get(prof_name) and float(ruler_sub[prof_name]) > 0:
+            out[key] = float(ruler_sub[prof_name])
             continue
         ratios = [w["ratios"][key] for w in wls if w.get("ratios", {}).get(key)]
         if ratios:
@@ -642,10 +671,10 @@ def unit_speedups(s):
 
 
 def baseline_fps(s):
-    """Mean uncapped FPS of the 1996 build over the routes in s (from each route's ratio)."""
-    vals = [1000.0 * w["ratios"]["est_console_ms"] / w["metrics"]["est_console_ms"]
-            for w in s.get("workloads", {}).values()]
-    return sum(vals) / len(vals) if vals else None
+    """Weighted geometric-mean uncapped FPS of the 1996 build over the scored routes in s."""
+    wls = s.get("workloads", {})
+    ms = _weighted_console_ms(wls, use_baseline=True)
+    return (1000.0 / ms) if (ms and ms > 0) else None
 
 
 def route_label(wid):
@@ -726,7 +755,10 @@ def build_board(trial_rows, agent_runs):
         p = primary_profile(s)
         valid = s["status"] == "valid" and p.get("valid", False)
         traj = r["trajectory"] or {}
-        cps = [c for c in traj.get("host_checkpoints", []) if c.get("workload_set") in (cohort, None)]
+        cps = sorted(
+            [c for c in traj.get("host_checkpoints", []) if c.get("workload_set") in (cohort, None)],
+            key=lambda c: float(c.get("elapsed_hours", 0.0)),
+        )
         points = dense_step_points(traj, cps)
         sp_val = float(p["speedup"]) if valid else 0.0
         cs_val = float(p.get("cost_saved", 1.0 - 1.0 / sp_val)) if (valid and sp_val > 0) else 0.0
@@ -930,7 +962,7 @@ def cost_saved_svg(agents, refs):
     def y(v):
         return T + (1.0 - (v - lo) / (hi - lo)) * ph
 
-    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Bounded cycle cost saved (%) over wall-clock hours">']
+    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Bounded cycle cost saved (%) over active hours">']
     t = lo
     while t <= hi + 1e-9:
         out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>'
@@ -938,7 +970,7 @@ def cost_saved_svg(agents, refs):
         t += step
     for hr in (0, 6, 12, 18, 24):
         out.append(f'<text class="ax" x="{x(hr):.1f}" y="{T + ph + 18}" text-anchor="middle">{"0M" if hr == 0 else f"{hr}H"}</text>')
-    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">WALL-CLOCK (100% = 0 MS PHYSICAL BOUND)</text>')
+    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">ACTIVE HOURS (100% = 0 MS PHYSICAL BOUND)</text>')
     labels = []
     for e in refs:
         v = 100.0 * e.get("cost_saved", 1.0 - 1.0 / e["speedup"])
@@ -1006,7 +1038,7 @@ def fps_svg(agents, refs, base_fps):
     def y(v):
         return T + (1.0 - (v - lo) / max(hi - lo, 1.0)) * ph
 
-    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Uncapped N64 FPS over wall-clock hours">']
+    out = [f'<svg viewBox="0 0 {W} {H}" class="speed-chart" role="img" aria-label="Uncapped N64 FPS over active hours">']
     t = lo
     while t <= hi + 1e-9:
         out.append(f'<line class="grid" x1="{L}" x2="{L + pw}" y1="{y(t):.1f}" y2="{y(t):.1f}"/>'
@@ -1019,7 +1051,7 @@ def fps_svg(agents, refs, base_fps):
                    f'<title>60 FPS (N64 60 Hz NTSC refresh rate, 16.67 ms/frame)</title></line>')
     for hr in (0, 6, 12, 18, 24):
         out.append(f'<text class="ax" x="{x(hr):.1f}" y="{T + ph + 18}" text-anchor="middle">{"0M" if hr == 0 else f"{hr}H"}</text>')
-    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">WALL-CLOCK (UNCAPPED N64 CONSOLE FPS)</text>')
+    out.append(f'<text class="ax" x="{L + pw / 2:.1f}" y="{H - 6}" text-anchor="middle">ACTIVE HOURS (UNCAPPED N64 CONSOLE FPS)</text>')
     labels = []
     if lo <= 60.0 <= hi:
         labels.append((y(60.0), "#38bdf8", "N64 60Hz (60 fps)", "n64-60hz"))
@@ -1349,9 +1381,17 @@ def entry_card(e, rank, top, kaze_saved=None):
     detail = ""
     if e["summary"]:
         wls = e["summary"]["workloads"]
-        private = [d["ratios"]["est_console_ms"] for wid, d in wls.items() if wid not in SM64_COURSES]
-        priv = (f'<p class="small muted">{len(private)} private routes: {1 / geomean(private):.2f}&times; geometric mean.</p>'
-                if private else "")
+        priv_scripted = [d["ratios"]["est_console_ms"] for wid, d in wls.items() if wid not in SM64_COURSES and not wid.startswith("heldout-mash-")]
+        priv_mash = [d["ratios"]["est_console_ms"] for wid, d in wls.items() if wid.startswith("heldout-mash-")]
+        n_priv = len(priv_scripted) + len(priv_mash)
+        if priv_scripted and priv_mash:
+            priv_sp = 1.0 / math.exp(0.75 * math.log(geomean(priv_scripted)) + 0.25 * math.log(geomean(priv_mash)))
+        elif priv_scripted or priv_mash:
+            priv_sp = 1.0 / geomean(priv_scripted + priv_mash)
+        else:
+            priv_sp = 0.0
+        priv = (f'<p class="small muted">{n_priv} private routes: {priv_sp:.2f}&times; section-weighted geometric mean (75% scripted / 25% mash).</p>'
+                if n_priv else "")
         detail = (f'<div class="sec-lbl">Public courses</div>{course_tiles(wls)}{priv}'
                   f'<div class="sec-lbl">Slowest routes</div>{routes_table(wls, limit=5)}'
                   + (f'<a class="more" href="{e["href"]}">All routes &amp; checkpoints &rarr;</a>' if e["kind"] in AGENT_KINDS else ""))
@@ -1394,7 +1434,7 @@ document.querySelectorAll("[data-player]").forEach(function(root){
     for(var i=0;i<n;i++){
       var bh=c.base_ms[i]/max*40,ch=c.cand_ms[i]/max*40;
       p.push('<rect x="'+i+'" y="'+(40-bh).toFixed(1)+'" width=".85" height="'+bh.toFixed(1)+'" fill="#38344a"/>');
-      p.push('<rect x="'+i+'" y="'+(40-ch).toFixed(1)+'" width=".85" height="'+ch.toFixed(1)+'" fill="'+(c.diff_pct[i]>0.2?"#ff5a63":col)+'"/>');
+      p.push('<rect x="'+i+'" y="'+(40-ch).toFixed(1)+'" width=".85" height="'+ch.toFixed(1)+'" fill="'+(c.diff_pct[i]>0.35?"#ff5a63":col)+'"/>');
     }
     p.push('<rect class="head" x="0" y="0" width="1.2" height="40" fill="#fff"/>');
     tl.setAttribute("viewBox","0 0 "+n+" 40");tl.innerHTML=p.join("");head=tl.querySelector(".head");
@@ -1419,7 +1459,7 @@ document.querySelectorAll("[data-player]").forEach(function(root){
       var b=c.base_ms[f],m=c.cand_ms[f],d=c.diff_pct[f];
       stRef.innerHTML="<b>"+b.toFixed(1)+" ms</b> &middot; "+Math.round(1000/b)+" fps";
       stCand.innerHTML="<b>"+m.toFixed(1)+" ms</b> &middot; "+Math.round(1000/m)+" fps &middot; <b class=sp>"+(b/m).toFixed(2)+"&times;</b>";
-      stDiff.innerHTML="<b>"+d.toFixed(2)+"%</b> pixels differ";stDiff.classList.toggle("bad",d>0.2);
+      stDiff.innerHTML="<b>"+d.toFixed(2)+"%</b> pixels differ";stDiff.classList.toggle("bad",d>0.35);
       if(scrub&&document.activeElement!==scrub)scrub.value=f;
       if(head)head.setAttribute("x",f);
     }
@@ -1672,9 +1712,9 @@ log-scaled RL reward (<code>log<sub>2</sub>(speedup) / 4</code>) and bounded <b>
 <div class="score-sec"><span class="k" style="color:var(--amber)">Gameplay</span><span class="w">gate</span>
 <p>Mario's position, speed, action and stats, the camera, and every actor within 2000 units match the 1996 game on every frame.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--cyan)">Video</span><span class="w">gate</span>
-<p>Each frame matches the original picture, or one consistent accepted variant (such as Nintendo's F3DEX2 microcode) across the replay, on 99.8% of pixels within &plusmn;2/31 per channel and &ge; 0.98 single-scale 16&times;16 block-SSIM.</p></div>
+<p>Each frame matches the original picture, or one consistent accepted variant (such as Nintendo's F3DEX2 microcode) across all routes, on 99.65% of pixels (&le; 0.35% bad) within &plusmn;2/31 per channel and &ge; 0.98 single-scale 16&times;16 block-SSIM.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--red-soft)">Audio</span><span class="w">gate</span>
-<p>At least 40 dB signal-to-noise against the original sound output, or a perceptual 40-band log-mel spectrogram match (&ge; 0.95 cosine similarity on both stereo channels, loudness-guarded) for timing-preserving audio rewrites.</p></div>
+<p>At least 40 dB signal-to-noise against the original sound output, or a perceptual 40-band log-mel spectrogram match (&ge; 0.95 L1 CMN Hill score on both stereo channels, loudness-guarded) for timing-preserving audio rewrites.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--indigo-lit)">Hardware</span><span class="w">gate</span>
 <p>Fits in 4 MB of RAM with zero unaligned <code>CACHE 0x0d</code> ops, zero KSEG1 dirty-cache synonyms, coherent SP/DP DMA writebacks, untouched harness/<code>PLAY</code> glue, and a linked <code>PLAY=1</code> retail console ROM that cold-boots with active video and RSP audio. No route may regress &gt; 5%. Failing any gate scores &minus;1.</p></div>
 </div>
@@ -1773,7 +1813,9 @@ def bands_html(sm64_rows):
          "Table-free trig, I-cache layout, cache-friendly collision, matrix math.", "r9-kaze-partial"),
         (sp(EXPERT_REF), f'{sp(EXPERT_REF):.2f}&times;', "Human expert",
          "Kaze Emanuar-style work across CPU, RSP and RDP: F3DEX2, culling, fused matrices, audio, memory layout.", EXPERT_REF),
-        (2.0, f'&gt; {sp(EXPERT_REF):.2f}&times;', "Beyond published work", "No reference yet; the score has no upper bound.", None),
+        (2.0, f'&gt; {sp(EXPERT_REF):.2f}&times;', "Beyond published work",
+         "R11 and beyond: custom microcode, spatial chunking, cache-line packing; no upper bound.",
+         "r11-beyond-kaze" if "r11-beyond-kaze" in by_slug else None),
     ]
     body = "".join(
         f'<tr><td><span class="sq" style="background:{score_color(v)}"></span>{rng}</td><td><b>{lbl}</b></td>'

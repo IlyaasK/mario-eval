@@ -33,7 +33,8 @@ services:
       HTTP_PROXY: "http://proxy:8888"
       https_proxy: "http://proxy:8888"
       http_proxy: "http://proxy:8888"
-      NO_PROXY: "localhost,127.0.0.1"
+      NO_PROXY: "localhost,127.0.0.1,mev-grader"
+      MEV_GRADER_URL: "http://mev-grader:8790"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
@@ -44,6 +45,28 @@ services:
       - task-work:/task
       - agent-home:/home/agent
     command: ["sleep", "infinity"]
+
+  mev-grader:
+    image: mario-eval-grader:latest
+    pull_policy: never
+    container_name: mario-eval-grader
+    depends_on:
+      task:
+        condition: service_started
+    networks: [sandbox]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MEV_JOBS: "4"
+    volumes:
+      - task-work:/task:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8790/health').read()"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
 
   proxy:
     image: mario-eval-proxy:latest

@@ -190,9 +190,23 @@ def git_rev(path):
         return subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
     except Exception:
         return None
+def docker_img_id(name):
+    try:
+        return subprocess.check_output(["docker", "image", "inspect", "-f", "{{.Id}}", name], stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:
+        return None
+def file_sha(p):
+    import hashlib
+    try:
+        return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()[:16]
+    except Exception:
+        return None
 manifest = {
     "benchmark": "mario-eval",
     "benchmark_git_commit": git_rev(repo),
+    "task_image_id": docker_img_id("mario-eval-task:latest"),
+    "grader_image_id": docker_img_id("mario-eval-grader:latest"),
+    "mev_sha256": file_sha(pathlib.Path(repo) / "tools" / "mev.py"),
     "run": run,
     "game": game,
     "primary_profile": profile,
@@ -289,6 +303,7 @@ if tp.is_file():
 # Compute exact paused seconds before timestamp `ts` from quota-pauses.jsonl
 # (with checkpoint snapshot-epoch fallback for older runs).
 pause_intervals = []
+real_quota_pauses = 0
 qp_file = run_dir / "quota-pauses.jsonl"
 if qp_file.is_file():
     for line in qp_file.read_text().splitlines():
@@ -296,6 +311,8 @@ if qp_file.is_file():
             try:
                 iv = json.loads(line)
                 pause_intervals.append((float(iv["start"]), float(iv["end"])))
+                if iv.get("kind") not in ("host_grade", "maintenance_pause"):
+                    real_quota_pauses += 1
             except Exception:
                 pass
 
@@ -369,12 +386,14 @@ for p in sorted(run_dir.glob("checkpoint-*/grade/summary.json")) + sorted(run_di
     captured = int((cp_dir / "snapshot-epoch").read_text())
     cp_paused = float((cp_dir / "paused-seconds").read_text()) if (cp_dir / "paused-seconds").is_file() else 0.0
     cp_head = (cp_dir / "git-head").read_text().strip() if (cp_dir / "git-head").is_file() else None
+    cp_dirty = (cp_dir / "git-dirty").is_file()
     entry = {
         "name": name,
         "elapsed_hours": round(max(0.0, (captured - t0 - cp_paused) / 3600.0), 4),
         "wall_hours": round(max(0.0, (captured - t0) / 3600.0), 4),
         "paused_seconds": int(cp_paused),
         **({"git_head": cp_head} if cp_head else {}),
+        "git_dirty": cp_dirty,
         "workload_set": s.get("workload_set"),
         "version": s.get("version"),
         **summarize_grade(s),
@@ -388,6 +407,7 @@ for p in sorted(run_dir.glob("checkpoint-*/grade/summary.json")) + sorted(run_di
             **summarize_grade(ls),
         }
     checkpoints.append(entry)
+checkpoints.sort(key=lambda c: (c.get("elapsed_hours", 0.0), 1 if c.get("name") == "final" else 0))
 
 best_valid = None
 best_valid_summary = None
@@ -463,7 +483,7 @@ if game == "sm64" and peak_cs:
             except Exception:
                 pass
 
-final_wt_valid = (final_cp.get("status") == "valid") if final_cp else None
+final_wt_valid = _cp_prof_valid(final_cp) if final_cp else None
 final_wt_sp = float(final_cp.get("speedups", {}).get(profile) or 0.0) if (final_cp and final_wt_valid) else 0.0
 retention = round(final_wt_sp / peak_sp, 4) if (final_cp is not None and peak_sp > 0.0) else None
 
@@ -472,7 +492,7 @@ first_beat_o2_hr = None
 fail_counts = {}
 valid_cp_count = 0
 for cp in checkpoints:
-    if cp.get("status") == "valid":
+    if _cp_prof_valid(cp):
         valid_cp_count += 1
         if first_valid_hr is None:
             first_valid_hr = cp["elapsed_hours"]
@@ -480,10 +500,10 @@ for cp in checkpoints:
         if first_beat_o2_hr is None and vo2 and float(vo2) > 1.01:
             first_beat_o2_hr = cp["elapsed_hours"]
     else:
-        cat = (cp.get("failure_attribution") or {}).get("primary_category") or "invalid"
+        cat = (cp.get("failure_attribution") or {}).get("primary_category") or ("profile_budget" if cp.get("status") == "valid" else "invalid")
         fail_counts[cat] = fail_counts.get(cat, 0) + 1
         lv = cp.get("last_valid")
-        if isinstance(lv, dict) and lv.get("status") == "valid":
+        if _cp_prof_valid(lv):
             if first_valid_hr is None:
                 first_valid_hr = cp["elapsed_hours"]
             vo2 = lv.get("vs_o2_speedups", {}).get(profile)
@@ -491,7 +511,7 @@ for cp in checkpoints:
                 first_beat_o2_hr = cp["elapsed_hours"]
 
 full_checks = [c for c in checks if not c.get("fast")]
-valid_checks = [c for c in checks if c.get("status") == "valid"]
+valid_checks = [c for c in checks if c.get("status") == "valid" and c.get("profile_valid", True)]
 full_valid_checks = [c for c in valid_checks if not c.get("fast")]
 clean_full_valid_checks = [c for c in full_valid_checks if not c.get("git_dirty")]
 unique_heads = {c.get("git_head") for c in checks if c.get("git_head")}
@@ -518,7 +538,8 @@ def extract_host_pub_sp(g_obj):
 
 host_grades = []
 for cp in checkpoints:
-    host_grades.append((cp.get("git_head") or "", extract_host_pub_sp(cp), (cp.get("failure_attribution") or {}).get("primary_category")))
+    if not cp.get("git_dirty"):
+        host_grades.append((cp.get("git_head") or "", extract_host_pub_sp(cp), (cp.get("failure_attribution") or {}).get("primary_category")))
     lv = cp.get("last_valid")
     if isinstance(lv, dict):
         host_grades.append((lv.get("git_head") or "", extract_host_pub_sp(lv), (lv.get("failure_attribution") or {}).get("primary_category")))
@@ -638,7 +659,7 @@ run_analytics = {
     "agent_trace_summary": {
         "invocations": len(agent_logs),
         **({"agy_transcripts": len(agy_transcripts)} if agy_transcripts else {}),
-        "quota_pauses": len(pause_intervals),
+        "quota_pauses": real_quota_pauses,
         "mev_profile_mentions": mev_profile_hits,
         "mev_stress_mentions": mev_stress_hits,
         "optimization_log_mentions": opt_log_hits,
@@ -714,6 +735,11 @@ grade_checkpoint() {
   local cur_head
   cur_head="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
   [ -n "$cur_head" ] && printf '%s\n' "$cur_head" > "$dir/git-head"
+  if [ -n "$wt_dirty" ]; then
+    printf '1\n' > "$dir/git-dirty"
+  else
+    rm -f "$dir/git-dirty"
+  fi
   local args=() pub_args=()
   if [ -n "$HELDOUT" ]; then args=(--heldout "$HELDOUT"); fi
   if [ "$GAME" = "sm64" ]; then
@@ -894,21 +920,8 @@ if last_gh:
 print(0)
 PY
 )"
-  # Compensate active-work timers for synchronous host checkpoint grading duration
-  # (only during the live loop, before final).
-  if [ "$name" != "final" ]; then
-    local grade_t1 grade_dt
-    grade_t1=$(now)
-    grade_dt=$(( grade_t1 - grade_t0 ))
-    if [ "$grade_dt" -gt 0 ]; then
-      printf '{"start":%d,"end":%d,"seconds":%d,"kind":"host_grade"}\n' "$grade_t0" "$grade_t1" "$grade_dt" >> "$RUN_DIR/quota-pauses.jsonl"
-      PAUSED_S=$((PAUSED_S + grade_dt))
-      DEADLINE=$((DEADLINE + grade_dt))
-      NEXT_COMMIT=$((NEXT_COMMIT + grade_dt))
-      NEXT_GRADE=$((NEXT_GRADE + grade_dt))
-      write_manifest 0 0
-    fi
-  fi
+  # Do NOT extend DEADLINE/PAUSED_S for host checkpoint grading because the agent
+  # container remains running unpaused throughout (fixing the +38..63m timer drift).
   rebuild_trajectory_json "$n_commits" "${trailing_unv:-0}"
   log "checkpoint $name: $(python3 -c "import json;s=json.load(open('$dir/grade/summary.json'));p=s.get('profiles',{}).get('$PROFILE',{});f=s.get('fidelity',{});fa=(s.get('failure_attribution') or {}).get('primary_category');print(s['status'],'cat='+str(fa) if s.get('status')!='valid' else '','reason='+repr(s['reason']) if s.get('status')!='valid' and s.get('reason') else '', 'reward=',p.get('reward'),'speedup=',p.get('speedup'),'cost_saved=',p.get('cost_saved'),'vs_o2=',p.get('vs_o2_speedup'),'fid=',f.get('overall'),'ssim=',f.get('video_ssim'))" 2>/dev/null || echo 'no summary')"
   if [ -f "$dir/last-valid-grade/summary.json" ]; then
@@ -1108,7 +1121,7 @@ start_agent() {
   touch "$RUN_DIR/.agent-heartbeat"
   dc exec -T -e "MEV_DEADLINE_EPOCH=$DEADLINE" -e "MEV_FRESH_SESSION=$fresh" task setsid --wait bash -lc \
     "cd /task/game && echo \$\$ > /tmp/mev-agent-pgid; $AGENT_CMD $(printf '%q' "$prompt")" < /dev/null 2>&1 \
-    | awk -v hb="$RUN_DIR/.agent-heartbeat" 'NR == 1 || NR % 16 == 0 { printf "" > hb; close(hb) } index($0, "\"type\":\"tool_execution_update\"") == 0 && index($0, "\"type\":\"tool_stream_update\"") == 0 && index($0, "\"type\":\"message_update\"") == 0 && !(index($0, "\"event\":\"step_update\"") > 0 && index($0, "\"state\":\"ACTIVE\"") > 0 && index($0, "\"text_delta\":") > 0) { print; fflush() }' > "$AGENT_LOG" &
+    | awk -v hb="$RUN_DIR/.agent-heartbeat" 'NR == 1 || NR % 16 == 0 { printf "" > hb; close(hb) } index($0, "\"type\":\"tool_execution_update\"") == 0 && index($0, "\"type\":\"tool_stream_update\"") == 0 && index($0, "\"type\":\"message_update\"") == 0 && index($0, "\"type\":\"turn_end\"") == 0 && index($0, "\"type\":\"agent_end\"") == 0 && !(index($0, "\"event\":\"step_update\"") > 0 && index($0, "\"state\":\"ACTIVE\"") > 0 && index($0, "\"text_delta\":") > 0) { print; fflush() }' > "$AGENT_LOG" &
   AGENT_PID=$!
 }
 
@@ -1244,17 +1257,17 @@ PY
     fi
     QUOTA_STREAK=0
 
-    # 2. Final-10-minute safe lock-in: if <=10m remain and HEAD is clean + passed full `mev check`,
-    #    do NOT respawn or wipe context into a risky last-minute edit!
+    # 2. Final-10-minute safe lock-in (or 15m if agent already exited cleanly with no edits):
+    #    do NOT respawn or wipe context into a risky last-minute edit or bounce loop!
     rem_s=$(( DEADLINE - $(now) ))
-    if [ "$rem_s" -le 600 ] && [ "$rem_s" -gt 0 ] && is_head_cleanly_verified; then
+    cur_head="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
+    cur_dirty="$(in_task bash -c 'git -C /task/game status --porcelain 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ' || echo 0)"
+    if [ "$rem_s" -gt 0 ] && { [ "$rem_s" -le 600 ] || { [ "$rem_s" -le 900 ] && [ "$cur_head" = "$AGENT_START_HEAD" ] && [ "${cur_dirty:-0}" -eq 0 ]; }; } && is_head_cleanly_verified; then
       log "endgame lock-in: clean full-verified HEAD confirmed with ${rem_s}s remaining; holding steady until deadline"
       sleep_interruptible "$DEADLINE"
       break
     fi
 
-    cur_head="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
-    cur_dirty="$(in_task bash -c 'git -C /task/game status --porcelain 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ' || echo 0)"
     if [ "$rem_s" -gt 900 ] && [ "$cur_head" = "$AGENT_START_HEAD" ] && [ "${cur_dirty:-0}" -eq 0 ]; then
       NOOP_STREAK=$((NOOP_STREAK + 1))
       if [ "$NOOP_STREAK" -ge 3 ]; then
@@ -1444,7 +1457,7 @@ clean_shas, dirty_shas = [], []
 for line in reversed(open(hist_p).read().splitlines()):
     try:
         d = json.loads(line)
-        if d.get("ts", t0) < t0 - 60 or d.get("status") != "valid" or not d.get("git_head"):
+        if d.get("ts", t0) < t0 - 60 or d.get("status") != "valid" or not d.get("profile_valid", True) or not d.get("git_head"):
             continue
         gh = d["git_head"]
         for idx in range(len(commits) - 1, lo - 1, -1):

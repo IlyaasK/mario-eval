@@ -1,5 +1,5 @@
 {
-  "version": "4.2",
+  "version": "4.3",
   "target": "sm64",
   "contract": "sm64",
   "rom": "build/us/sm64.us.z64",
@@ -63,7 +63,7 @@
       "0d4203a9896f07a84e346017f36a050beccd67ad1c8abd63b6a88d0c3c8e5dbf",
       "743b919e2e6db715a7ae0034a6d205546881fb8117b669bbe92e8c93b0c8ea19",
       "cdd3d1b3713ae232a1c63b1b12f73d76c51b2ba42758c9f17f4cabe1bcd34743",
-      null
+      "00420219a86f6be7975698d7f55f286d3a02632294eaa20e79e8b60d30a9ca4a"
     ],
     "src/game/sound_init.c": [
       "586d91e108d229d9031ce5c71ecdc3a34d52424f192c65b6de40fa96209bbf41"
@@ -87,6 +87,10 @@
     },
     "forbid_wrap_prefix": "__wrap_mev_",
     "isv_upper_imm": "0xb3ff",
+    "isv_symbols": [
+      "mev_isv_write",
+      "mev_observe_and_end_frame"
+    ],
     "mev_object": "build/us/src/game/mev.o"
   },
   "idle_symbols": [
@@ -123,7 +127,8 @@
     "channel_tolerance": 2,
     "max_bad_fraction": 0.0035,
     "min_ssim_score": 0.98,
-    "min_ssim_frame_score": 0.85
+    "min_ssim_frame_score": 0.85,
+    "enforce_cross_route_variant_consistency": true
   },
   "accepted_visual_variants": [
     {
@@ -186,10 +191,16 @@
     "rdram_bytes": 4194304,
     "max_oob_rdram_accesses": 0,
     "max_rdram_dma_coherence_errors": 0,
-    "max_sp_dmem_coherence_errors_per_frame": 2.1,
-    "max_dcache_coherence_errors_per_frame": 2.1,
+    "max_sp_dmem_coherence_errors_per_frame": 1.15,
+    "max_dcache_coherence_errors_per_frame": 1.15,
     "max_kseg1_dirty_synonyms": 0,
-    "max_frame0_extra_ticks": 46875000
+    "max_rdp_imrd_ub_pixels": 0,
+    "max_isv_unauthorized_writes": 0,
+    "min_rsp_aud_ratio": 0.05,
+    "max_frame0_extra_ticks": 46875000,
+    "max_frame0_extra_rsp_cycles": 40000000,
+    "max_frame0_extra_rdp_cycles": 20000000,
+    "max_frame0_extra_rdram_bytes": 33554432
   },
   "profiles": {
     "console": {

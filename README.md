@@ -45,7 +45,7 @@ MEV_REFERENCE_DIR=/private/reference ./scripts/calibrate.sh --heldout /private/r
 4. **Correctness Gates**:
    - **Execution & Hardware**: 240 completed frames, `0` synchronous CPU fault/trap exceptions, `highest_byte <= 4,194,304` (4 MB RDRAM), `oob_rdram_accesses == 0` (`0x00400000..0x03EFFFFF`), `cache_uncached_ops == 0`, `cache_cde_unaligned_ops == 0`, `cache_kseg1_dirty_synonyms == 0`, `rdram_dma_coherence_errors == 0`, and `sp_dmem_coherence_errors <= 1.05 * frames`.
    - **Gameplay (Player Equivalence)**: Exact `frame`, `level_area`, `mario_stats`, `mario_action`, and `actor_count`; `mario_pos`, `mario_vel`, `mario_floor_height` within `±0.01`; `cam_pos`, `cam_focus` within `±0.02`; unordered bipartite match of every actor within `2000` units of Mario (`±0.1` position, exact action/state).
-   - **Video**: Every frame matches baseline or one consistent accepted visual variant (`full-detail`, `no-lod`, `f3dex2`, `ra-zb-opa`, `rr-statics`) with `<= 0.2%` pixels exceeding `±2/31` in a `3×3` neighborhood **and** GBA-Eval 16×16 block-SSIM `>= 0.98` (worst frame `>= 0.85`).
+   - **Video**: Every frame matches baseline or one consistent accepted visual variant (`full-detail`, `no-lod`, `f3dex2`, `ra-zb-opa`, `rr-statics`) across all routes with `<= 0.35%` pixels exceeding `±2/31` in a `3×3` neighborhood **and** GBA-Eval 16×16 block-SSIM `>= 0.98` (worst frame `>= 0.85`).
    - **Audio**: Stereo 32 kHz SNR `>= 40 dB` (worst frame `>= 20 dB`) or 40-band log-mel similarity `>= 0.95` (worst frame `>= 0.75`, RMS ratio within `±15%`); silent frames remain silent.
 5. **Profiles, Speedups & Uncapped FPS**:
 

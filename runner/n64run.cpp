@@ -48,6 +48,8 @@ struct Options {
   u64 frames = 0;
   u64 maxFields = 0;
   u64 playFields = 0;
+  u32 isvRanges = 0;
+  u32 isvLo[4] = {}, isvHi[4] = {};
 };
 
 auto parsePad(const std::string& line) -> Pad {
@@ -94,6 +96,7 @@ struct Runner : ares::Platform {
   u64 videoHash = 0;
   std::string line;
   u64 frame = 0;         // logical frames completed
+  u64 isvUnauthorizedWrites = 0;
   bool failed = false;
   std::string failure;
 
@@ -153,6 +156,20 @@ struct Runner : ares::Platform {
 
   auto log(ares::Node::Debugger::Tracer::Tracer node, string_view message) -> void override {
     if(std::string(node->name()) != "ISViewer") return;
+    if(opt.isvRanges > 0) {
+      u32 pc = (u32)N64::cpu.ipu.pc;
+      bool allowed = false;
+      for(u32 i = 0; i < opt.isvRanges; i++) {
+        if(pc >= opt.isvLo[i] && pc < opt.isvHi[i]) { allowed = true; break; }
+      }
+      if(!allowed) {
+        isvUnauthorizedWrites++;
+        std::ostringstream msg;
+        msg << "unauthorized ISViewer write from PC=0x" << std::hex << pc;
+        fail(msg.str());
+        return;
+      }
+    }
     for(char c : std::string(message)) {
       if(c == '\n') { handleLine(line); line.clear(); }
       else if(line.size() < 4096) line.push_back(c);
@@ -276,6 +293,7 @@ struct Runner : ares::Platform {
       << ",\"rdp_triangles\":" << dp.triangles
       << ",\"rdp_rectangles\":" << dp.rectangles
       << ",\"rdp_pixels\":" << dp.pixels
+      << ",\"rdp_imrd_ub_pixels\":" << dp.imrdUbPixels
       << ",\"rdp_z_rejected_pixels\":" << dp.zRejectedPixels
       << ",\"rdp_tmem_loads\":" << dp.tmemLoads
       << ",\"rdp_tmem_bytes\":" << dp.tmemBytes
@@ -320,6 +338,8 @@ struct Runner : ares::Platform {
       << ",\"sp_dmem_coherence_errors\":" << N64::rsp.profile.dcacheCoherenceErrors
       << ",\"rdram_dma_coherence_errors\":" << N64::rdp.profile.dcacheCoherenceErrors
       << ",\"dcache_coherence_errors\":" << (N64::rsp.profile.dcacheCoherenceErrors + N64::rdp.profile.dcacheCoherenceErrors)
+      << ",\"rdp_imrd_ub_pixels\":" << N64::rdp.profile.imrdUbPixels
+      << ",\"isv_unauthorized_writes\":" << isvUnauthorizedWrites
       << ",\"cpu_fault_exceptions\":" << N64::cpu.profile.faultExceptions
       << ",\"cpu_trap_exceptions\":" << N64::cpu.profile.trapExceptions;
     if(N64::cpu.profile.firstFaultCode > 0) {
@@ -368,6 +388,18 @@ auto nall::main(Arguments arguments) -> void {
     s.idleLo[s.idleRanges] = (u32)std::stoul(text.substr(0, colon), nullptr, 16);
     s.idleHi[s.idleRanges] = (u32)std::stoul(text.substr(colon + 1), nullptr, 16);
     s.idleRanges++;
+  }
+  while(arguments.take("--isv-range", value)) {
+    auto text = std::string(value);
+    auto colon = text.find(':');
+    if(colon == std::string::npos || opt.isvRanges >= 4) { fprintf(stderr, "bad --isv-range %s\n", text.c_str()); exit(2); }
+    u32 lo = (u32)std::stoul(text.substr(0, colon), nullptr, 16);
+    u32 hi = (u32)std::stoul(text.substr(colon + 1), nullptr, 16);
+    if(hi > lo) {
+      opt.isvLo[opt.isvRanges] = lo;
+      opt.isvHi[opt.isvRanges] = hi;
+      opt.isvRanges++;
+    }
   }
   if(arguments.size() > 0) {
     std::string extra(arguments[0]);

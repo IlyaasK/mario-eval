@@ -1,14 +1,14 @@
-# Split leaf image (<1 MB context, 0 container spawns, --provenance=false):
-# Editing grader/, tools/mev.py, spec/, grader.json, or TASK.md rebuilds
-# mario-eval-task in ~1 second without scanning the ~850 MB SM64/cache tree.
+# Split leaf task image for mario-eval v4.3+ (<1 MB context, ~1s rebuild).
+# Strips /opt/mario-eval/{grader,tools,reference} and grader.json from the agent
+# container so UID 1000 cannot read grader internals, integrity regexes,
+# baseline.z64, or accepted visual variant ROM binaries. All `mev` grading,
+# stress, diff, run, and profile calls go through the thin client to the
+# isolated `mev-grader` sidecar on the internal sandbox network.
 ARG BASE_IMAGE=mario-eval-task-base:latest
-ARG GRADER_IMAGE=mario-eval:latest
-FROM ${GRADER_IMAGE} AS grader_latest
 FROM ${BASE_IMAGE}
 
 USER root
-COPY --from=grader_latest /opt/mario-eval/grader /opt/mario-eval/grader
-COPY --from=grader_latest /opt/mario-eval/tools /opt/mario-eval/tools
+RUN rm -rf /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/reference /opt/mario-eval/corpus
 COPY --chown=root:root rootfs/ /
 RUN install -d -o 1000 -g 1000 /home/agent/.gemini/config /home/agent/.config/opencode /home/agent/.kimi-code
 

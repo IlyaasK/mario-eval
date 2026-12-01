@@ -259,6 +259,10 @@ def build(clean=False, quiet_stdout=False, clear_last_check_on_fail=False):
         sys.exit("integrity check failed: " + "; ".join(audit_errs[:3]))
 
     rom = GAME / cfg["rom"]
+    if os.environ.get("MEV_SKIP_BUILD") == "1":
+        if not rom.is_file():
+            sys.exit(f"ROM not found at {rom} (run `mev build` first)")
+        return rom
     jobs = str(max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 8)))
     base_cmd = cfg.get("build_cmd", ["make"])
     cmd = [base_cmd[0], f"-j{jobs}", *base_cmd[1:]] if base_cmd[0] == "make" else list(base_cmd)
@@ -690,9 +694,14 @@ def check(args):
             rom = build(quiet_stdout=True, clear_last_check_on_fail=(not is_subset))
             elf = find_elf(cfg)
             sys.path.insert(0, "/opt/mario-eval")
-            from grader.grade import idle_ranges, inspect_elf_metadata, verify_elf_harness
+            from grader.grade import (
+                _verify_rom_matches_elf, idle_ranges, inspect_elf_metadata,
+                isv_ranges, verify_elf_harness,
+            )
             if cfg.get("elf") and elf:
                 elf_err = verify_elf_harness(elf, cfg, src_root=GAME)
+                if not elf_err:
+                    elf_err = _verify_rom_matches_elf(rom, elf)
                 if elf_err:
                     if not is_subset:
                         pathlib.Path("/tmp/mev-last-check").unlink(missing_ok=True)
@@ -701,6 +710,11 @@ def check(args):
             shutil.copy2(rom, handoff / "built.z64")
             idle = idle_ranges(elf, cfg.get("idle_symbols", [])) if (elf and cfg.get("idle_symbols")) else []
             (handoff / "built.idle.json").write_text(json.dumps(idle))
+            isv_syms = (cfg.get("elf_harness_check") or {}).get("isv_symbols") or []
+            mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
+            mev_obj_p = (GAME / mev_obj_rel) if mev_obj_rel else None
+            if elf and isv_syms:
+                (handoff / "built.isv.json").write_text(json.dumps(isv_ranges(elf, isv_syms, mev_obj=mev_obj_p)))
             if elf:
                 (handoff / "built.meta.json").write_text(json.dumps(inspect_elf_metadata(elf, src_root=GAME, cfg=cfg)))
             cmd += ["--built", str(handoff)]
@@ -768,11 +782,13 @@ def check(args):
                     **({"fidelity": s["fidelity"]} if s.get("fidelity") else {}),
                     **({"failure_attribution": s["failure_attribution"]} if s.get("failure_attribution") else {}),
                 }
-                with open("/task/.mev-history.jsonl", "a") as hf:
+                hist_path = pathlib.Path(os.environ.get("MEV_HISTORY_PATH") or "/task/.mev-history.jsonl")
+                with open(hist_path, "a") as hf:
                     hf.write(json.dumps(rec) + "\n")
 
             pinfo = s.get("profiles", {}).get(primary)
             fid = s.get("fidelity") or {}
+            print("[PUBLIC 6 COURSES ONLY — 0% HOST WEIGHT; held-out routes are graded privately on the host]")
             if s.get("status") == "valid" and isinstance(pinfo, dict):
                 if pinfo.get("valid"):
                     vo2 = pinfo.get("vs_o2_speedup")
@@ -847,12 +863,18 @@ def check(args):
                     uc = int(hw.get("cache_uncached_ops", 0))
                     ua = int(hw.get("cache_cde_unaligned_ops", 0))
                     syn = int(hw.get("cache_kseg1_dirty_synonyms", 0))
-                    if (max_coh is not None and coh > max_coh) or rcoh > 0 or oob > 0 or uc or ua or syn > max_syn or not hw.get("pass", True):
-                        hazards.append((wid, coh, max_coh, rcoh, oob, uc, ua, syn))
+                    imrd_ub = int(hw.get("rdp_imrd_ub_pixels", 0))
+                    isv_u = int(hw.get("isv_unauthorized_writes", 0))
+                    f0_ok = bool(hw.get("frame0_ticks_ok", True))
+                    aud_ok = bool(hw.get("rsp_aud_active", True))
+                    if ((max_coh is not None and coh > max_coh) or rcoh > 0 or oob > 0 or uc or ua
+                            or syn > max_syn or imrd_ub > 0 or isv_u > 0 or not f0_ok or not aud_ok
+                            or not hw.get("pass", True)):
+                        hazards.append((wid, coh, max_coh, rcoh, oob, uc, ua, syn, imrd_ub, isv_u, f0_ok, aud_ok))
                 if hazards:
                     hstr = ", ".join(
-                        f"{w}(coh={c}{f'/{mc}' if mc is not None else ''},rdram_coh={rc},oob={ob},kseg1_cache={u},cde_unaligned={a},kseg1_syn={sn})"
-                        for w, c, mc, rc, ob, u, a, sn in hazards
+                        f"{w}(coh={c}{f'/{mc}' if mc is not None else ''},rdram_coh={rc},oob={ob},kseg1_cache={u},cde_unaligned={a},kseg1_syn={sn},imrd_ub={iu},isv_unauth={iv},f0_ok={fo},rsp_aud={ao})"
+                        for w, c, mc, rc, ob, u, a, sn, iu, iv, fo, ao in hazards
                     )
                     print(f"  WARNING hardware hazards: {hstr}")
 
@@ -1065,34 +1087,41 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     max_oob = int(hw_cfg.get("max_oob_rdram_accesses", 0))
     max_rdram_coh = int(hw_cfg.get("max_rdram_dma_coherence_errors", 0))
     max_coh = _max_coherence_errors(cfg, frames)
+    max_sp_coh = hw_cfg.get("max_sp_dmem_coherence_errors")
+    if max_sp_coh is None and "max_sp_dmem_coherence_errors_per_frame" in hw_cfg:
+        max_sp_coh = int(float(hw_cfg["max_sp_dmem_coherence_errors_per_frame"]) * frames)
     max_syn = int(hw_cfg.get("max_kseg1_dirty_synonyms", 0))
+    max_imrd_ub = hw_cfg.get("max_rdp_imrd_ub_pixels")
+    max_isv_u = hw_cfg.get("max_isv_unauthorized_writes")
+    max_f0_extra = hw_cfg.get("max_frame0_extra_ticks")
+    min_rsp_aud_ratio = float(hw_cfg.get("min_rsp_aud_ratio", 0.0))
     hi = m["highest_byte"]
     oob = int(m.get("oob_rdram_accesses", 0))
     rcoh = int(m.get("rdram_dma_coherence_errors", 0))
+    sp_coh = int(m.get("sp_dmem_coherence_errors", 0))
     coh = int(m.get("dcache_coherence_errors", 0))
     uc = int(m.get("cache_uncached_ops", 0))
     ua = int(m.get("cache_cde_unaligned_ops", 0))
     syn = int(m.get("cache_kseg1_dirty_synonyms", 0))
+    imrd_ub = int(m.get("rdp_imrd_ub_pixels", 0))
+    isv_u = int(m.get("isv_unauthorized_writes", 0))
+    f0_extra = int(cand["rows"][0].get("count_ticks", 0)) - int(ref["rows"][0].get("count_ticks", 0)) if (cand["rows"] and ref["rows"]) else 0
+    rsp_aud_d = (int(cand["rows"][-1].get("rsp_aud_cycles", 0)) - int(cand["rows"][0].get("rsp_aud_cycles", 0))) if len(cand["rows"]) >= 2 else 0
+    ref_rsp_aud_d = (int(ref["rows"][-1].get("rsp_aud_cycles", 0)) - int(ref["rows"][0].get("rsp_aud_cycles", 0))) if len(ref["rows"]) >= 2 else 0
+    rsp_aud_ok = (rsp_aud_d >= max(1, int(ref_rsp_aud_d * min_rsp_aud_ratio))) if ref_rsp_aud_d > 0 else True
     hw_ok = (
         hi <= limit_ram and oob <= max_oob and rcoh <= max_rdram_coh
         and (max_coh is None or coh <= max_coh)
+        and (max_sp_coh is None or sp_coh <= int(max_sp_coh))
+        and (max_imrd_ub is None or imrd_ub <= int(max_imrd_ub))
+        and (max_isv_u is None or isv_u <= int(max_isv_u))
+        and (max_f0_extra is None or f0_extra <= int(max_f0_extra))
+        and rsp_aud_ok
         and uc == 0 and ua == 0 and syn <= max_syn
     )
 
-    gp_cfg = cfg
-    lvl_hi = 0
-    used_rr_statics = False
-    # On Rainbow Ride (LEVEL_RR = 15), accepted `rr-statics` bakes 14 yaw-0 decoration objects into static DLs.
-    if len(ref["obs"]) >= 8:
-        lvl_hi = (int.from_bytes(ref["obs"][4:8], "big") >> 16) & 0xFFFF
-        if lvl_hi == 15:
-            r_ac = int.from_bytes(ref["obs"][31 * 4:32 * 4], "big")
-            c_ac = int.from_bytes(cand["obs"][31 * 4:32 * 4], "big") if len(cand["obs"]) >= 128 else -1
-            if r_ac - c_ac == 14:
-                used_rr_statics = True
-                exact_no_ac = [f for f in cfg.get("gameplay", {}).get("exact_fields", []) if f != "actor_count"]
-                gp_cfg = {**cfg, "gameplay": {**cfg.get("gameplay", {}), "exact_fields": exact_no_ac, "actor_tolerance": None}}
-    gp = compare_obs(ref["obs"], cand["obs"], frames, cfg.get("contract", "sm64"), gp_cfg)
+    lvl_hi = (int.from_bytes(ref["obs"][4:8], "big") >> 16) & 0xFFFF if len(ref["obs"]) >= 8 else 0
+    gp = compare_obs(ref["obs"], cand["obs"], frames, cfg.get("contract", "sm64"), cfg)
 
     ref_vid_z = base_dir / "video.bin.z"
     if not ref_vid_z.is_file():
@@ -1110,8 +1139,7 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
                     return ""
                 if not is_rr:
                     return non_rr.get(k, k)
-                has_rr = (non_rr.get(k, k) != k)
-                return k if (has_rr == used_rr_statics) else None
+                return k
 
             tier1 = []
             for k in (preferred_variants or []):
@@ -1176,8 +1204,7 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
         vd_ok = bool(vd.get("pass"))
     else:
         ssim = float(vd.get("ssim_score", 0.0))
-        wssim = float(vd.get("worst_ssim_frame_score", 0.0))
-        vd_ok = strict_orig_vid or (ssim >= 0.90 and wssim >= 0.78)
+        vd_ok = bool(vd.get("pass"))
 
     au = compare_audio(ref["audio"], cand["audio"], ref["rows"], cand["rows"], cfg)
     au_ok = bool(au.get("pass"))
@@ -1189,7 +1216,7 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     sp = (base_m["est_console_ms"] / m["est_console_ms"]) if m.get("est_console_ms") else 0.0
     reasons = []
     if not hw_ok:
-        reasons.append(f"hw(ram={hi // 1024}KiB,oob={oob},rdram_coh={rcoh},coh={coh},syn={syn})")
+        reasons.append(f"hw(ram={hi // 1024}KiB,oob={oob},rdram_coh={rcoh},sp_coh={sp_coh},coh={coh},syn={syn},imrd_ub={imrd_ub},isv_unauth={isv_u},rsp_aud={rsp_aud_ok},f0_extra={f0_extra})")
     if not gp.get("pass"):
         reasons.append(f"gameplay(f={gp.get('frame')},{gp.get('field')})")
     if not vd_ok:

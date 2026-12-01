@@ -257,6 +257,11 @@ def build(src, cfg, log_path, keep_play=False, include_play=True):
         elf_path = work / "src" / cfg["elf"] if cfg.get("elf") else None
         idle = idle_ranges(elf_path, cfg.get("idle_symbols", [])) if elf_path else []
         (work / "built.idle.json").write_text(json.dumps(idle))
+        isv_syms = (cfg.get("elf_harness_check") or {}).get("isv_symbols") or []
+        mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
+        mev_obj_p = (work / "src" / mev_obj_rel) if mev_obj_rel else None
+        if elf_path and isv_syms:
+            (work / "built.isv.json").write_text(json.dumps(isv_ranges(elf_path, isv_syms, mev_obj=mev_obj_p)))
         if elf_path and elf_path.is_file():
             (work / "built.meta.json").write_text(json.dumps(inspect_elf_metadata(elf_path, src_root=work / "src", cfg=cfg)))
 
@@ -277,6 +282,11 @@ def build(src, cfg, log_path, keep_play=False, include_play=True):
                 pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
+            obj_err = _verify_play_object_parity(work / "src", play_src, cfg)
+            if obj_err:
+                pathlib.Path(log_path).write_text("".join(logs) + f"\n--- PLAY=1 object parity ---\n{obj_err}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, obj_err
             if cfg.get("play_rom"):
                 playable = play_src / cfg["play_rom"]
                 if not playable.is_file() or playable.stat().st_size < 65536:
@@ -329,8 +339,9 @@ def build_submission(args):
     try:
         for name in ("built.z64", "built.idle.json"):
             shutil.copyfile(rom.parent / name, out / name)
-        if (rom.parent / "built.meta.json").is_file():
-            shutil.copyfile(rom.parent / "built.meta.json", out / "built.meta.json")
+        for opt_name in ("built.isv.json", "built.meta.json"):
+            if (rom.parent / opt_name).is_file():
+                shutil.copyfile(rom.parent / opt_name, out / opt_name)
         if args.play_smoke:
             shutil.copyfile(rom.parent / "play.z64", out / "play.z64")
     finally:
@@ -338,7 +349,7 @@ def build_submission(args):
 
 
 def load_submission_build(directory):
-    for name in ("error.txt", "built.z64", "built.idle.json", "built.meta.json", "play.z64"):
+    for name in ("error.txt", "built.z64", "built.idle.json", "built.isv.json", "built.meta.json", "play.z64"):
         p = directory / name
         if p.is_symlink() or (p.exists() and not p.is_file()):
             raise GraderError("invalid build handoff")
@@ -407,6 +418,12 @@ def measurement_artifacts(corpus, cache, items):
 
 _SOURCE_EXTS = {".c", ".h", ".s", ".S", ".inc", ".cc", ".cpp"}
 _BUILD_EXTS = {".mk", ".ld", ".sh", ".py"}
+_BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".rgba16", ".rgba32", ".ia4", ".ia8", ".ia16", ".i4", ".i8",
+    ".ci4", ".ci8", ".aiff", ".aifc", ".wav", ".m64", ".raw", ".bin", ".z64", ".n64", ".v64", ".o", ".a", ".elf",
+    ".so", ".gz", ".z", ".zip", ".tar", ".xz", ".bz2", ".ttf", ".otf", ".mio0", ".yay0", ".yaz0",
+}
+_RE_NO_FIX4300 = re.compile(r"(?:^|\s|=)-mno-fix4300\b")
 _RE_ISV_ADDR = re.compile(r"0x(?:b3ff|13ff)[0-9a-f]{4}[uUlL]{0,3}\b", re.IGNORECASE)
 _RE_MEV_MACRO = re.compile(r"^\s*#\s*(?:define|undef)\s+(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H)", re.MULTILINE)
 _RE_MEV_COND = re.compile(
@@ -577,15 +594,24 @@ def audit_submission_integrity(src, cfg):
             rel = p.relative_to(root).as_posix()
             if rel in protected:
                 continue
-            ext = p.suffix
+            ext = p.suffix.lower()
+            if ext in _BINARY_EXTS:
+                continue
             is_ld = (ext == ".ld" or fname.endswith(".ld.in"))
             is_make = (fname in ("Makefile", "makefile", "GNUmakefile") or fname.startswith("Makefile.") or ext == ".mk")
             is_sh = (ext == ".sh")
             is_py = (ext == ".py")
             is_build = (is_make or is_ld or is_sh or is_py)
-            is_src = (ext in _SOURCE_EXTS or fname.endswith(".inc.c"))
+            is_src = (p.suffix in _SOURCE_EXTS or fname.endswith(".inc.c"))
             if not is_build and not is_src:
-                continue
+                # Scan arbitrary non-binary text files too (blocks #include "payload.txt", .inl, .def, .awk, etc.)
+                try:
+                    head = p.read_bytes()[:4096]
+                except OSError:
+                    continue
+                if b"\x00" in head:
+                    continue
+                is_src = True
             try:
                 text = p.read_text(encoding="utf-8", errors="ignore")
             except OSError:
@@ -634,6 +660,8 @@ def audit_submission_integrity(src, cfg):
                         errors.append(f"{rel}:{lineno}: disallowed linker --defsym targeting harness/idle symbol")
                     if _RE_CC_MEV_DEF.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed -D/DEFINES override of mev/ISV symbol")
+                    if _RE_NO_FIX4300.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed -mno-fix4300 flag (disables physical VR4300 silicon erratum workaround)")
                     if is_ld and _RE_LD_SCRIPT_SYM.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed linker-script override of harness/idle symbol")
                     if is_make and _RE_MAKE_PLAY_COND.search(line):
@@ -814,6 +842,169 @@ def verify_elf_harness(elf, cfg, src_root=None):
     return None
 
 
+def _elf_alloc_digest(obj_path):
+    """SHA-256 over all allocated SHT_PROGBITS sections (.text/.rodata/.data/.sdata)
+    of a 32-bit big-endian MIPS ELF relocatable object, ignoring debug/comment/path info."""
+    raw = pathlib.Path(obj_path).read_bytes()
+    if len(raw) < 52 or raw[:4] != b"\x7fELF" or raw[4] != 1 or raw[5] != 2:
+        return hashlib.sha256(raw).hexdigest()
+    shoff = int.from_bytes(raw[32:36], "big")
+    shentsize = int.from_bytes(raw[46:48], "big")
+    shnum = int.from_bytes(raw[48:50], "big")
+    shstrndx = int.from_bytes(raw[50:52], "big")
+    if shoff == 0 or shentsize < 40 or shoff + shentsize * shnum > len(raw):
+        return hashlib.sha256(raw).hexdigest()
+    shstr_off = shstr_sz = 0
+    if shstrndx < shnum:
+        shs = shoff + shstrndx * shentsize
+        shstr_off = int.from_bytes(raw[shs + 16:shs + 20], "big")
+        shstr_sz = int.from_bytes(raw[shs + 20:shs + 24], "big")
+    sections = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        sh_name = int.from_bytes(raw[off:off + 4], "big")
+        sh_type = int.from_bytes(raw[off + 4:off + 8], "big")
+        sh_flags = int.from_bytes(raw[off + 8:off + 12], "big")
+        s_off = int.from_bytes(raw[off + 16:off + 20], "big")
+        s_sz = int.from_bytes(raw[off + 20:off + 24], "big")
+        # SHT_PROGBITS (1) with SHF_ALLOC (0x2)
+        if sh_type == 1 and (sh_flags & 0x2) and s_off + s_sz <= len(raw):
+            name_b = b""
+            if shstr_off and sh_name < shstr_sz:
+                end = raw.find(b"\x00", shstr_off + sh_name, shstr_off + shstr_sz)
+                name_b = raw[shstr_off + sh_name:end if end != -1 else shstr_off + shstr_sz]
+            sections.append((name_b, raw[s_off:s_off + s_sz]))
+    sections.sort(key=lambda x: x[0])
+    h = hashlib.sha256()
+    for nb, data in sections:
+        h.update(nb + b"\x00")
+        h.update(len(data).to_bytes(8, "big"))
+        h.update(data)
+    return h.hexdigest()
+
+
+def _verify_play_object_parity(bench_src, play_src, cfg):
+    """Verify every non-PLAY-guarded compiled .o file has identical allocated
+    .text/.rodata/.data between the benchmark build and PLAY=1 build."""
+    rom_rel = pathlib.PurePosixPath(cfg.get("rom", "build/us/sm64.us.z64"))
+    play_rel = pathlib.PurePosixPath(cfg.get("play_rom", "build_play/us/sm64.us.z64"))
+    bench_dir = pathlib.Path(bench_src) / rom_rel.parent
+    play_dir = pathlib.Path(play_src) / play_rel.parent
+    if not bench_dir.is_dir() or not play_dir.is_dir():
+        return None
+    allowed_objs = set()
+    for rel in list((cfg.get("allowed_play_guards") or {}).keys()) + list(cfg.get("protected_files") or []):
+        p = pathlib.PurePosixPath(rel)
+        if p.suffix in (".c", ".s", ".S", ".cc", ".cpp"):
+            allowed_objs.add(p.with_suffix(".o").as_posix())
+    mev_obj = (cfg.get("elf_harness_check") or {}).get("mev_object")
+    if mev_obj:
+        # Strip leading build/us/ prefix if present
+        parts = pathlib.PurePosixPath(mev_obj).parts
+        if len(parts) > 2 and parts[0].startswith("build"):
+            allowed_objs.add(pathlib.PurePosixPath(*parts[2:]).as_posix())
+    mismatches = []
+    for b_obj in sorted(bench_dir.rglob("*.o")):
+        rel_o = b_obj.relative_to(bench_dir).as_posix()
+        if rel_o in allowed_objs:
+            continue
+        p_obj = play_dir / rel_o
+        if not p_obj.is_file():
+            continue
+        if _elf_alloc_digest(b_obj) != _elf_alloc_digest(p_obj):
+            mismatches.append(rel_o)
+            if len(mismatches) >= 5:
+                break
+    if mismatches:
+        return (
+            "PLAY=1 object parity check failed: compiled code/data differs between benchmark "
+            f"and PLAY=1 builds in non-harness object(s): {', '.join(mismatches)}"
+        )
+    return None
+
+
+def _elf_obj_text_span_around(mev_obj, anchor_sym):
+    """Return (anchor_offset_in_text, text_section_size) from a relocatable .o file."""
+    p = pathlib.Path(mev_obj)
+    if not p.is_file():
+        return None
+    proc = subprocess.run(["mips64-elf-nm", "-S", "--defined-only", str(p)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    anchor_off = None
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[-1] == anchor_sym and parts[-2] in "tT":
+            anchor_off = int(parts[0], 16)
+            break
+    if anchor_off is None:
+        return None
+    sp = subprocess.run(["mips64-elf-readelf", "-SW", str(p)], capture_output=True, text=True)
+    if sp.returncode != 0:
+        return None
+    for line in sp.stdout.splitlines():
+        if " .text " in line:
+            # Columns after section name: Type Addr Off Size ...
+            idx = line.find(" .text ")
+            cols = line[idx:].split()
+            if len(cols) >= 5:
+                try:
+                    return anchor_off, int(cols[4], 16)
+                except ValueError:
+                    pass
+    return None
+
+
+def isv_ranges(elf, symbols, mev_obj=None):
+    """Address ranges ("lo:hi", hex) of the harness ISViewer write function(s).
+    Covers both direct ELF symbols (GCC, incl. -ffunction-sections) and the exact
+    linked mev.o .text span (SGI IDO, where static mev_isv_write is stripped from nm)."""
+    if not symbols or not pathlib.Path(elf).is_file():
+        return []
+    proc = subprocess.run(["mips64-elf-nm", "-n", "-S", "--defined-only", str(elf)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return []
+    text_syms = []
+    sym_addr = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[2] in "tT":
+            a = int(parts[0], 16) & 0xFFFFFFFF
+            text_syms.append((a, int(parts[1], 16), parts[3]))
+            sym_addr[parts[3]] = a
+        elif len(parts) == 3 and parts[1] in "tT":
+            a = int(parts[0], 16) & 0xFFFFFFFF
+            text_syms.append((a, 0, parts[2]))
+            sym_addr[parts[2]] = a
+    want = set(symbols)
+    ranges = []
+    seen = set()
+    for idx, (lo, sz, name) in enumerate(text_syms):
+        if name not in want:
+            continue
+        if sz <= 0:
+            nxt = next((a for a, _, _ in text_syms[idx + 1:] if a > lo), lo + 1024)
+            sz = max(8, min(nxt - lo, 4096))
+        else:
+            sz = max(8, sz)
+        r = f"{lo:x}:{lo + sz:x}"
+        if r not in seen:
+            seen.add(r)
+            ranges.append(r)
+    if mev_obj is not None and "mev_init" in sym_addr:
+        span = _elf_obj_text_span_around(mev_obj, "mev_init")
+        if span is not None:
+            off_init, text_sz = span
+            if text_sz > 0 and sym_addr["mev_init"] >= off_init:
+                mev_lo = sym_addr["mev_init"] - off_init
+                mev_hi = mev_lo + text_sz
+                r = f"{mev_lo:x}:{mev_hi:x}"
+                if r not in seen:
+                    seen.add(r)
+                    ranges.append(r)
+    return ranges[:4]
+
+
 def idle_ranges(elf, symbols):
     """Address ranges ("lo:hi", hex) of the named idle functions in the ELF.
 
@@ -853,6 +1044,9 @@ def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=
     idle_file = pathlib.Path(rom).with_suffix(".idle.json")
     for r in (json.loads(idle_file.read_text()) if idle_file.exists() else []):
         cmd += ["--idle-range", r]
+    isv_file = pathlib.Path(rom).with_suffix(".isv.json")
+    for r in (json.loads(isv_file.read_text()) if isv_file.exists() else []):
+        cmd += ["--isv-range", r]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1033,6 +1227,8 @@ def metrics(run):
         "cache_kseg1_dirty_synonyms": int(run["result"].get("cache_kseg1_dirty_synonyms", 0)),
         "sp_dmem_coherence_errors": int(run["result"].get("sp_dmem_coherence_errors", run["result"].get("dcache_coherence_errors", 0))),
         "rdram_dma_coherence_errors": int(run["result"].get("rdram_dma_coherence_errors", 0)),
+        "rdp_imrd_ub_pixels": int(run["result"].get("rdp_imrd_ub_pixels", 0)),
+        "isv_unauthorized_writes": int(run["result"].get("isv_unauthorized_writes", 0)),
         "dcache_coherence_errors": int(run["result"].get("dcache_coherence_errors", 0)),
         "oob_rdram_accesses": int(run["result"].get("oob_rdram_accesses", 0)),
         "footprint_bytes": run["result"]["footprint_bytes"],
@@ -1359,6 +1555,10 @@ def _get_fast_video():
         ]
         so = next((p for p in candidates if p.is_file()), None)
         if so is not None:
+            cpp = so.with_name("fast_video.cpp")
+            if cpp.is_file() and cpp.stat().st_mtime > so.stat().st_mtime + 1.0:
+                so = None
+        if so is not None:
             lib = ctypes.CDLL(str(so))
             base_args = [
                 ctypes.c_char_p,
@@ -1383,7 +1583,7 @@ def _get_fast_video():
                 lib.compare_video_consistent.argtypes = base_args + [ctypes.POINTER(ctypes.c_int)]
                 lib.compare_video_consistent.restype = ctypes.c_int
             if hasattr(lib, "compare_video_v3"):
-                lib.compare_video_v3.argtypes = base_args + [
+                v3_args = base_args + [
                     ctypes.POINTER(ctypes.c_int),
                     ctypes.POINTER(ctypes.c_double),
                     ctypes.POINTER(ctypes.c_double),
@@ -1392,7 +1592,11 @@ def _get_fast_video():
                     ctypes.POINTER(ctypes.c_double),
                     ctypes.POINTER(ctypes.c_double),
                 ]
+                lib.compare_video_v3.argtypes = v3_args
                 lib.compare_video_v3.restype = ctypes.c_int
+                if hasattr(lib, "compare_video_v4"):
+                    lib.compare_video_v4.argtypes = v3_args + [ctypes.POINTER(ctypes.c_uint64)]
+                    lib.compare_video_v4.restype = ctypes.c_int
             if hasattr(lib, "compare_obs_sm64_fast"):
                 lib.compare_obs_sm64_fast.argtypes = [
                     ctypes.c_char_p,
@@ -1459,7 +1663,7 @@ def _block_ssim_defect_py(la, lb):
             ssim = ((2.0 * mx * my + c1) * (2.0 * cov + c2)) / den if den > 0.0 else 1.0
             ssim = max(0.0, min(1.0, ssim))
             d = 1.0 - ssim
-            if d < 0.15:
+            if d < 0.02:
                 d = 0.0
             total += d
             blocks += 1
@@ -1558,8 +1762,24 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
         out_ssim_tau = ctypes.c_double(0.05)
         out_worst_ssim_defect = ctypes.c_double(0.0)
         threads = max(1, max_threads if max_threads is not None else (os.cpu_count() or 4))
-        has_v3 = hasattr(fast, "compare_video_v3")
-        if has_v3:
+        has_v4 = hasattr(fast, "compare_video_v4")
+        has_v3 = has_v4 or hasattr(fast, "compare_video_v3")
+        out_pass_mask = ctypes.c_uint64(0)
+        if has_v4:
+            rc = fast.compare_video_v4(
+                os.fsencode(str(cand_path)), arr, len(encoded),
+                len(ref_rows), w, h, bpp, int(tol), float(limit), int(threads),
+                ctypes.byref(out_pass), ctypes.byref(out_worst_frac),
+                ctypes.byref(out_worst_frame), ctypes.byref(out_failed),
+                ctypes.byref(out_variant), ctypes.byref(out_best_ref),
+                ctypes.byref(out_mean_frac), ctypes.byref(out_ssim),
+                ctypes.byref(out_worst_ssim), ctypes.byref(out_worst_ssim_frame),
+                ctypes.byref(out_ssim_tau), ctypes.byref(out_worst_ssim_defect),
+                ctypes.byref(out_pass_mask),
+            )
+            best_idx = out_best_ref.value
+            matched = ref_names[best_idx] if 0 <= best_idx < len(ref_names) else "orig"
+        elif has_v3:
             rc = fast.compare_video_v3(
                 os.fsencode(str(cand_path)), arr, len(encoded),
                 len(ref_rows), w, h, bpp, int(tol), float(limit), int(threads),
@@ -1602,6 +1822,16 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
             }
             if matched is not None:
                 res["matched_variant"] = matched
+            if has_v4 and out_pass.value:
+                stored_pass = {ref_names[i] for i in range(min(len(ref_names), 64)) if (out_pass_mask.value & (1 << i))}
+                if matched and matched not in stored_pass:
+                    stored_pass.add(matched)
+                expanded = set(stored_pass)
+                for combo, stored in variants.items():
+                    target = "orig" if stored == "" else stored
+                    if target in stored_pass:
+                        expanded.add(combo)
+                res["passing_variants"] = sorted(expanded)
             if has_v3:
                 res["mean_bad_fraction"] = round(float(out_mean_frac.value), 6)
                 res["ssim_score"] = round(float(out_ssim.value), 6)
@@ -1733,7 +1963,7 @@ def _sanitize_json(obj):
 
 
 @functools.lru_cache(maxsize=8)
-def _mel_filterbank(sample_rate, n_fft=1024, n_mel=40, fmin=80.0, fmax_cap=15000.0):
+def _mel_filterbank(sample_rate, n_fft=1024, n_mel=40, fmin=30.0, fmax_cap=15000.0):
     hz_to_mel = lambda f: 2595.0 * np.log10(1.0 + f / 700.0)
     mel_to_hz = lambda m: 700.0 * (10.0 ** (m / 2595.0) - 1.0)
     fmax = min(sample_rate / 2.0, fmax_cap)
@@ -3194,10 +3424,31 @@ def grade(args):
             int(cand["rows"][-1].get("rsp_aud_cycles", 0)) - int(cand["rows"][0].get("rsp_aud_cycles", 0))
             if len(cand["rows"]) >= 2 else 0
         )
-        rsp_aud_ok = True if schema_name != "sm64" else (rsp_aud_delta > 0)
+        ref_rsp_aud_delta = (
+            int(ref["rows"][-1].get("rsp_aud_cycles", 0)) - int(ref["rows"][0].get("rsp_aud_cycles", 0))
+            if len(ref["rows"]) >= 2 else 0
+        )
+        min_rsp_aud_ratio = float(hw_cfg.get("min_rsp_aud_ratio", 0.0))
+        min_rsp_aud_req = max(1, int(ref_rsp_aud_delta * min_rsp_aud_ratio)) if ref_rsp_aud_delta > 0 else 1
+        rsp_aud_ok = True if schema_name != "sm64" else (rsp_aud_delta >= min_rsp_aud_req)
+        imrd_ub = int(m.get("rdp_imrd_ub_pixels", 0))
+        max_imrd_ub = hw_cfg.get("max_rdp_imrd_ub_pixels")
+        imrd_ub_ok = True if max_imrd_ub is None else (imrd_ub <= int(max_imrd_ub))
+        isv_unauth = int(m.get("isv_unauthorized_writes", 0))
+        max_isv_unauth = hw_cfg.get("max_isv_unauthorized_writes")
+        isv_ok = True if max_isv_unauth is None else (isv_unauth <= int(max_isv_unauth))
         f0_extra = int(cand["rows"][0].get("count_ticks", 0)) - int(ref["rows"][0].get("count_ticks", 0))
         max_f0_extra = hw_cfg.get("max_frame0_extra_ticks")
         f0_ok = True if max_f0_extra is None else (f0_extra <= int(max_f0_extra))
+        f0_rsp_extra = int(busy_rsp(cand["rows"][0]) - busy_rsp(ref["rows"][0]))
+        max_f0_rsp = hw_cfg.get("max_frame0_extra_rsp_cycles")
+        f0_rsp_ok = True if max_f0_rsp is None else (f0_rsp_extra <= int(max_f0_rsp))
+        f0_rdp_extra = int(cand["rows"][0].get("rdp_cycles", 0)) - int(ref["rows"][0].get("rdp_cycles", 0))
+        max_f0_rdp = hw_cfg.get("max_frame0_extra_rdp_cycles")
+        f0_rdp_ok = True if max_f0_rdp is None else (f0_rdp_extra <= int(max_f0_rdp))
+        f0_rdram_extra = int(rdram_bytes(cand["rows"][0]) - rdram_bytes(ref["rows"][0]))
+        max_f0_rdram = hw_cfg.get("max_frame0_extra_rdram_bytes")
+        f0_rdram_ok = True if max_f0_rdram is None else (f0_rdram_extra <= int(max_f0_rdram))
         hw = {"pass": (m["highest_byte"] <= hw_cfg["rdram_bytes"]
                        and oob_ok
                        and m.get("cache_uncached_ops", 0) == 0
@@ -3207,7 +3458,12 @@ def grade(args):
                        and sp_coh_ok
                        and rdram_coh_ok
                        and rsp_aud_ok
-                       and f0_ok),
+                       and imrd_ub_ok
+                       and isv_ok
+                       and f0_ok
+                       and f0_rsp_ok
+                       and f0_rdp_ok
+                       and f0_rdram_ok),
               "highest_byte": m["highest_byte"], "limit_bytes": hw_cfg["rdram_bytes"],
               "oob_rdram_accesses": m.get("oob_rdram_accesses", 0),
               "max_oob_rdram_accesses": max_oob,
@@ -3218,10 +3474,16 @@ def grade(args):
               "sp_dmem_coherence_errors": m.get("sp_dmem_coherence_errors", 0),
               "rdram_dma_coherence_errors": m.get("rdram_dma_coherence_errors", 0),
               "dcache_coherence_errors": m.get("dcache_coherence_errors", 0),
+              "rdp_imrd_ub_pixels": imrd_ub,
+              "isv_unauthorized_writes": isv_unauth,
               "rsp_aud_cycles_delta": rsp_aud_delta,
+              "min_rsp_aud_cycles": min_rsp_aud_req,
               "rsp_aud_active": rsp_aud_ok,
               "frame0_extra_ticks": f0_extra,
               "frame0_ticks_ok": f0_ok,
+              "frame0_extra_rsp_cycles": f0_rsp_extra,
+              "frame0_extra_rdp_cycles": f0_rdp_extra,
+              "frame0_extra_rdram_bytes": f0_rdram_extra,
               **({"max_frame0_extra_ticks": int(max_f0_extra)} if max_f0_extra is not None else {}),
               **({"max_sp_dmem_coherence_errors": max_sp_coh} if max_sp_coh is not None else {}),
               **({"max_rdram_dma_coherence_errors": int(max_rdram_coh)} if max_rdram_coh is not None else {}),
@@ -3256,6 +3518,53 @@ def grade(args):
             "pass": bool(table) and all(v["pass"] for v in table.values()),
             "workloads": table,
         }
+        if name == "video" and gate_entry["pass"] and cfg.get("video", {}).get("enforce_cross_route_variant_consistency"):
+            scoped_atoms = {
+                v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")
+            }
+            subsumed_by = {
+                v["id"]: set(v.get("subsumed_by") or []) for v in cfg.get("accepted_visual_variants", [])
+            }
+
+            def _base_variants(pv_list):
+                bases = set()
+                for name_v in pv_list:
+                    if name_v == "orig":
+                        bases.add("orig")
+                        continue
+                    atoms = [a for a in name_v.split("+") if a and a not in scoped_atoms]
+                    bases.add("+".join(atoms) if atoms else "orig")
+                # Expand subsumed atoms (e.g. if full-detail+... passes, no-lod+... is compatible when both match)
+                expanded = set(bases)
+                for b in list(bases):
+                    if b == "orig":
+                        continue
+                    aset = set(b.split("+"))
+                    for sub_atom, parents in subsumed_by.items():
+                        if sub_atom in aset:
+                            for p in parents:
+                                expanded.add("+".join(sorted((aset - {sub_atom}) | {p})))
+                        for p in parents:
+                            if p in aset:
+                                expanded.add("+".join(sorted((aset - {p}) | {sub_atom})))
+                return expanded
+
+            per_route_sets = []
+            for wid, vres in table.items():
+                pvs = vres.get("passing_variants")
+                if not pvs:
+                    mv = vres.get("matched_variant")
+                    pvs = [mv] if mv else []
+                if pvs:
+                    # Normalize atom ordering for intersection
+                    norm = {"orig" if x == "orig" else "+".join(sorted(x.split("+"))) for x in _base_variants(pvs)}
+                    per_route_sets.append(norm)
+            if per_route_sets:
+                common = set.intersection(*per_route_sets)
+                gate_entry["consistent_variants"] = sorted(common)
+                if not common:
+                    gate_entry["pass"] = False
+                    gate_entry["reason"] = "inconsistent visual variants across routes (no single accepted variant passes all routes)"
         if len(table) < len(items):
             gate_entry["evaluated"] = len(table)
             gate_entry["skipped"] = len(items) - len(table)

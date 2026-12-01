@@ -92,10 +92,10 @@ if [ "$NO_TASK" -eq 0 ]; then
     rm -rf "$STAGE"
   fi
 
-  # Leaf task image (~600 KB context, single rootfs COPY, 0 container spawns -> ~1s rebuild!)
+  # Leaf task image (~600 KB context, zero grader/reference leakage into agent container)
   GR_ID="$(docker image inspect -f '{{.Id}}' mario-eval:latest)"
   TB_ID="$(docker image inspect -f '{{.Id}}' mario-eval-task-base:latest)"
-  LEAF_HASH="$(dir_hash quickstart/task/Dockerfile "$TASK_DOC" "$CORPUS_DIR/grader.json" "$CORPUS_DIR/replays/public" spec tools/mev.py):$GR_ID:$TB_ID"
+  LEAF_HASH="$(dir_hash quickstart/task/Dockerfile "$TASK_DOC" "$CORPUS_DIR/replays/public" spec tools/mev_client.py):$TB_ID"
   if [ "$FORCE" -eq 1 ] || [ "$(img_label mario-eval-task mev.src_hash)" != "$LEAF_HASH" ]; then
     (cd spec/n64brew && sha256sum -c SHA256SUMS >/dev/null)
     CTX_LF="$(mktemp -d)"
@@ -105,19 +105,32 @@ if [ "$NO_TASK" -eq 0 ]; then
              "$CTX_LF/rootfs/usr/local/bin"
     chmod 0755 "$CTX_LF/rootfs/task" "$CTX_LF/rootfs/task/spec"
     cp -a "$CORPUS_DIR/replays/public" "$CTX_LF/rootfs/opt/mario-eval/corpus/replays/public"
-    python3 -c 'import json, pathlib, sys; d = json.loads(pathlib.Path(sys.argv[1]).read_text()); d.pop("o2_reference_patch", None); d.pop("accepted_visual_variants", None); pathlib.Path(sys.argv[2]).write_text(json.dumps(d, indent=2) + "\n")' \
-      "$CORPUS_DIR/grader.json" "$CTX_LF/rootfs/opt/mario-eval/corpus/grader.json"
     chmod -R a-w,a+rX "$CTX_LF/rootfs/opt/mario-eval/corpus"
     cp -a spec/n64brew "$CTX_LF/rootfs/task/spec/n64brew"
     cp -a spec/MEASUREMENT.md "$CTX_LF/rootfs/task/spec/MEASUREMENT.md"
     chmod -R a-w,a+rX "$CTX_LF/rootfs/task/spec"
     cp -a "$TASK_DOC" "$CTX_LF/rootfs/task/TASK.md"
     chmod 0444 "$CTX_LF/rootfs/task/TASK.md" "$CTX_LF/rootfs/task/spec/MEASUREMENT.md"
-    cp -a tools/mev.py "$CTX_LF/rootfs/usr/local/bin/mev"
+    cp -a tools/mev_client.py "$CTX_LF/rootfs/usr/local/bin/mev"
     chmod 0755 "$CTX_LF/rootfs/usr/local/bin/mev"
     docker build --provenance=false --label "mev.src_hash=$LEAF_HASH" -t mario-eval-task "$CTX_LF"
     chmod -R u+w "$CTX_LF"
     rm -rf "$CTX_LF"
+  fi
+
+  # Isolated grader sidecar image (holds grader, corpus/grader.json, and public+variant reference ROMs)
+  GS_HASH="$(dir_hash quickstart/grader/Dockerfile "$CORPUS_DIR/grader.json" "$CORPUS_DIR/replays/public" tools/mev.py tools/mev_grader_server.py):$GR_ID:$TB_ID"
+  if [ "$FORCE" -eq 1 ] || ! docker image inspect mario-eval-grader:latest >/dev/null 2>&1 || [ "$(img_label mario-eval-grader mev.src_hash)" != "$GS_HASH" ]; then
+    CTX_GS="$(mktemp -d)"
+    cp -a quickstart/grader/Dockerfile "$CTX_GS/Dockerfile"
+    mkdir -p "$CTX_GS/rootfs/opt/mario-eval/corpus/replays"
+    cp -a "$CORPUS_DIR/replays/public" "$CTX_GS/rootfs/opt/mario-eval/corpus/replays/public"
+    python3 -c 'import json, pathlib, sys; d = json.loads(pathlib.Path(sys.argv[1]).read_text()); d.pop("o2_reference_patch", None); pathlib.Path(sys.argv[2]).write_text(json.dumps(d, indent=2) + "\n")' \
+      "$CORPUS_DIR/grader.json" "$CTX_GS/rootfs/opt/mario-eval/corpus/grader.json"
+    chmod -R a-w,a+rX "$CTX_GS/rootfs/opt/mario-eval/corpus"
+    docker build --provenance=false --label "mev.src_hash=$GS_HASH" -t mario-eval-grader "$CTX_GS"
+    chmod -R u+w "$CTX_GS"
+    rm -rf "$CTX_GS"
   fi
 
   PX_HASH="$(dir_hash quickstart/proxy)"

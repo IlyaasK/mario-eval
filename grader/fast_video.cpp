@@ -244,7 +244,7 @@ static double block_ssim_defect(
 ) {
     constexpr double C1 = 6.5025;   // (0.01 * 255)^2
     constexpr double C2 = 58.5225;  // (0.03 * 255)^2
-    constexpr double FLOOR = 0.15;
+    constexpr double FLOOR = 0.02;
     const int bs = (w >= 320) ? 16 : 10;
 
     double defect_sum = 0.0;
@@ -422,7 +422,7 @@ static void compute_video_ssim_metrics(
 
 }  // namespace
 
-extern "C" int compare_video_v3(
+extern "C" int compare_video_v4(
     const char* cand_path,
     const char** ref_paths,
     int n_ref_paths,
@@ -444,8 +444,10 @@ extern "C" int compare_video_v3(
     double* out_worst_ssim_score,
     int* out_worst_ssim_frame,
     double* out_ssim_tau,
-    double* out_worst_ssim_defect
+    double* out_worst_ssim_defect,
+    uint64_t* out_pass_mask
 ) {
+    if (out_pass_mask) *out_pass_mask = 0;
     if (n_ref_paths <= 0 || frames <= 0 || w <= 0 || h <= 0 || (bpp != 16 && bpp != 32)) {
         return 1;
     }
@@ -489,6 +491,7 @@ extern "C" int compare_video_v3(
         *out_failed_frames = 0;
         *out_variant_frames = 0;
         if (out_best_ref) *out_best_ref = 0;
+        if (out_pass_mask) *out_pass_mask = 1ULL;
         write_ssim_perfect();
         return 0;
     }
@@ -542,6 +545,7 @@ extern "C" int compare_video_v3(
         *out_variant_frames = 0;
         if (out_best_ref) *out_best_ref = 0;
         if (out_mean_frac) *out_mean_frac = 0.0;
+        if (out_pass_mask) *out_pass_mask = 1ULL;
         if (out_ssim_score || out_worst_ssim_score || out_worst_ssim_frame || out_ssim_tau || out_worst_ssim_defect) {
             double ms = 1.0, ws = 1.0, tau = 0.05, wd = 0.0;
             int wf = -1;
@@ -737,6 +741,13 @@ extern "C" int compare_video_v3(
     *out_variant_frames = best_variant;
     if (out_best_ref) *out_best_ref = best_r;
     if (out_mean_frac) *out_mean_frac = best_mean_frac;
+    if (out_pass_mask) {
+        uint64_t mask = 0;
+        for (int r : zero_fail_refs) {
+            if (r >= 0 && r < 64) mask |= (1ULL << static_cast<unsigned>(r));
+        }
+        *out_pass_mask = mask;
+    }
 
     if (out_ssim_score || out_worst_ssim_score || out_worst_ssim_frame || out_ssim_tau || out_worst_ssim_defect) {
         if (std::memcmp(cand_buf.data(), ref_bufs[static_cast<size_t>(best_r)].data(), total_bytes) == 0) {
@@ -794,6 +805,38 @@ extern "C" int compare_video_v3(
         }
     }
     return 0;
+}
+
+extern "C" int compare_video_v3(
+    const char* cand_path,
+    const char** ref_paths,
+    int n_ref_paths,
+    int frames,
+    int w,
+    int h,
+    int bpp,
+    int tol,
+    double limit,
+    int max_threads,
+    int* out_pass,
+    double* out_worst_frac,
+    int* out_worst_frame,
+    int* out_failed_frames,
+    int* out_variant_frames,
+    int* out_best_ref,
+    double* out_mean_frac,
+    double* out_ssim_score,
+    double* out_worst_ssim_score,
+    int* out_worst_ssim_frame,
+    double* out_ssim_tau,
+    double* out_worst_ssim_defect
+) {
+    return compare_video_v4(
+        cand_path, ref_paths, n_ref_paths, frames, w, h, bpp, tol, limit, max_threads,
+        out_pass, out_worst_frac, out_worst_frame, out_failed_frames, out_variant_frames,
+        out_best_ref, out_mean_frac, out_ssim_score, out_worst_ssim_score,
+        out_worst_ssim_frame, out_ssim_tau, out_worst_ssim_defect, nullptr
+    );
 }
 
 extern "C" int compare_video_consistent(
