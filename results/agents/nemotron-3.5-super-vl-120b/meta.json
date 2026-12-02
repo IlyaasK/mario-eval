@@ -4,9 +4,9 @@
   "kind": "agent",
   "provider": "NVIDIA \u00b7 NIM (120B-A12B)",
   "harness": "omp 19.2.1",
-  "graded": "2026-11-28",
+  "graded": "2026-12-02",
   "hours": 24,
   "repo_url": "",
-  "notes": "Completed 24-hour autonomous v4.1 run on oh-my-pi 19.2.1 (--thinking max) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (99.97% retained at 24h, 1.019x held/pub generalization), peaking at 1.388x across all 26 routes at 22.0h (27.9% console frame time saved, 1.078x vs GCC -O2) under stock F3D microcode + GCC -O2 via scene-graph OBJECT/DISPLAY_LIST fast paths, global hoisting, and sm64.ld I-cache padding.",
-  "commit": "6ad9cad"
+  "commit": "f2f131e",
+  "notes": "Completed 24-hour autonomous v4.3 run on oh-my-pi 19.2.1 (--thinking max, 200K ctx / 160K compaction, edit.mode=replace) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (100% retained at 24h, 0.990x held/pub generalization), reaching 1.276x at 24.0h (21.6% console frame time saved, 0.991x vs GCC -O2) across 43 commits under IDO + F3DEX2 via direct mtxf_mul/mtxf_copy unrolling, linker I-cache layout, and per-file IDO -O3 tuning."
 }

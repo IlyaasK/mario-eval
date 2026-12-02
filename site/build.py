@@ -625,7 +625,7 @@ KIND_TAG = {
     "human": ("human ref", "valid"), "compiler": ("compiler", "ref"), "baseline": ("baseline", "ref"),
 }
 REF_COLORS = {"human": "#2ed573", "compiler": "#ffb000", "baseline": "#8a849f"}
-AGENT_COLORS = ["#7b68ee", "#38bdf8", "#ff5a63", "#e85d04", "#d946ef", "#facc15", "#14b8a6", "#a3e635"]
+AGENT_COLORS = ["#7b68ee", "#38bdf8", "#ff5a63", "#e85d04", "#d946ef", "#facc15", "#14b8a6", "#a3e635", "#fb923c"]
 # Per-unit speedups shown as bars: the console bottleneck and the four units it is the max of.
 BAR_UNITS = [("est_console_ms", "Console"), ("cpu_effective_cycles", "CPU"), ("rsp_busy", "RSP"),
              ("rdp_busy", "RDP"), ("rdram_bytes", "RDRAM bus")]
@@ -1137,7 +1137,7 @@ def continuation_html(board, only=None):
 <h2 class="px-h">{esc(entry['name'])} · v{esc(run['version'])} continuation</h2>
 <p>Quota-paused at <b>{run['active_hours']:.2f} of 24 active hours</b>;
 scheduled to resume {esc(run['resume_utc'])}. This provisional trial is not ranked
-with the frozen v4.1 runs.</p>
+with the frozen v4.3 runs.</p>
 <p>Latest host grade: <b>{latest[1]:.3f}&times;</b> ({latest[3]:.3f}&times; vs GCC -O2)
 at {latest[0]:.2f}h. Best: <b>{best[1]:.3f}&times;</b> at {best[0]:.2f}h.
 Both passed all {run['routes']} routes.</p>
@@ -1353,7 +1353,7 @@ def diagnostic_ruler_table_html(board):
         )
     return f"""<div class="panel">
 <div class="panel-head"><div class="panel-title">Diagnostic ruler &amp; automated failure attribution &middot; zero-transcript signal</div></div>
-<p class="small muted">Every metric below is emitted numerically by the v4.1 grader and supervisor without reading agent transcripts:
+<p class="small muted">Every metric below is emitted numerically by the v4.3 grader and supervisor without reading agent transcripts:
 <b>cost saved</b> bounds frame-time reduction in [0%, 100%), <b>public drift</b> measures unverified public-course speedup gained while failing private held-outs,
 <b>24h retention</b> checks whether the final working tree stayed valid vs needing checkpoint rescue, and <b>failure attribution</b> classifies exact post-peak hardware/gate regressions.</p>
 <div class="table-wrap"><table><thead><tr>

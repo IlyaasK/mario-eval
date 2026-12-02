@@ -1,0 +1,12 @@
+{
+  "title": "GPT-6.2-Sol (high)",
+  "model": "GPT-6.2-Sol (high)",
+  "kind": "interrupted",
+  "provider": "OpenAI \u00b7 ChatGPT Plus",
+  "harness": "codex-cli 0.172.0",
+  "graded": "2026-12-01 (v4.3 4.1h)",
+  "hours": 24,
+  "repo_url": "",
+  "commit": "0c4f1ee",
+  "notes": "Stopped early on ChatGPT Plus usage limits after 4.14 active hours on frozen Mario Eval v4.3 (codex-cli 0.172.0, model_reasoning_effort=high, web_search=disabled). 2/2 valid 26-route host checkpoints, reaching 1.783x across all 26 routes at 4.14h (43.9% console frame time saved, 1.385x vs GCC -O2, 1.023x held/pub generalization) via GCC + F3DEX2, dynamic collision-surface reuse, uncached KSEG1 graphics writes, hot audio-channel packing, and reduced per-frame transforms."
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Step 5 Preview (high)",
+  "model": "Step 5 Preview",
+  "kind": "agent",
+  "provider": "StepFun \u00b7 NVIDIA NIM",
+  "harness": "omp 19.2.1",
+  "graded": "2026-12-02",
+  "hours": 24,
+  "repo_url": "",
+  "commit": "e04b765",
+  "notes": "Completed 24-hour autonomous v4.3 run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (99.8% retained at 24h: 1.335x peak at 21.0h, 1.333x final; 0.987x held/pub generalization) across 30 commits under IDO + F3DEX2 via per-file IDO -O2/-O3 tuning, squared-radius object collision, and compliant RA opaque render modes (zero IM_RD UB)."
+}

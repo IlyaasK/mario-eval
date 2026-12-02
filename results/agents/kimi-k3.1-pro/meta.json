@@ -4,9 +4,9 @@
   "kind": "agent",
   "provider": "Moonshot AI \u00b7 NVIDIA NIM",
   "harness": "kimi-code 2.8.1",
-  "graded": "2026-11-28",
+  "graded": "2026-12-02",
   "hours": 24,
   "repo_url": "",
-  "notes": "Completed 24-hour autonomous v4.1 run on kimi-code 2.8.1 (thinking=true) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (100% retained at 24h), climbing steadily to 1.356x at 22.0h and 24.0h (26.2% console frame time saved, 1.053x vs GCC -O2) under IDO -O2 + F3DEX2 via RA_ZB_OPA_SURF modes, direct scene-graph dispatch, aligned object pool, packed hot object fields, and cache-line-aligned behavior loops.",
-  "commit": "1c88877"
+  "commit": "d2c70a4",
+  "notes": "Completed 24-hour autonomous v4.3 run on kimi-code 2.8.1 (thinking=true) via NVIDIA NIM. 9/12 valid 26-route host checkpoints (100% retained at 24h, 0.995x held/pub generalization), climbing steadily across 50 commits to 1.446x at 24.0h (30.9% console frame time saved, 1.123x vs GCC -O2) purely under 1996 IDO -O2 + F3DEX2 via direct behavior dispatch, cache-line-aligned matrix/object structures, RA render modes, and skipping empty particle scans."
 }
