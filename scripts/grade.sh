@@ -74,7 +74,7 @@ if [ -n "${MEV_JOBS:-}" ]; then
   ENV_ARGS=(-e "MEV_JOBS=$MEV_JOBS")
 fi
 
-mkdir -p "$OUT"
+mkdir -p "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}"
 # The build container never receives grader inputs, held-out replays or the
 # reference cache. Measurement runs only after the build container exits.
 BUILD=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mev-submission.XXXXXX")
@@ -85,7 +85,7 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   -u "$(id -u):$(id -g)" "${ENV_ARGS[@]}" -v "$SUB":/submission:ro \
   -v "$REPO/$CORPUS/grader.json":/build-config.json:ro -v "$BUILD":/handoff \
   mario-eval python3 -m grader.grade build /submission --config /build-config.json --out /handoff "${BUILD_ARGS[@]}"
-for f in error.txt built.z64 built.idle.json built.meta.json play.z64 build.log; do
+for f in error.txt built.z64 built.idle.json built.isv.json built.meta.json play.z64 build.log; do
   if [ -f "$BUILD/$f" ] && [ ! -L "$BUILD/$f" ]; then
     cp --remove-destination "$BUILD/$f" "$HANDOFF_SAFE/$f"
     chmod 0444 "$HANDOFF_SAFE/$f"

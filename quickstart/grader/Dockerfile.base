@@ -1,0 +1,19 @@
+# Heavy cached base for `mario-eval-grader` (~500 MB public reference + n64run + _fast_video.so).
+# Rebuilt ONLY when precompute reference, runner, or fast_video.cpp changes — NEVER on Python edits!
+ARG TASK_BASE=mario-eval-task-base:latest
+ARG GRADER_BASE=mario-eval-base:latest
+FROM ${TASK_BASE} AS ref_src
+FROM ${GRADER_BASE}
+
+USER root
+RUN (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu \
+        || id -u agent >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash agent) \
+    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/corpus /opt/mario-eval/reference
+COPY --from=ref_src --chown=root:root /opt/mario-eval/reference /opt/mario-eval/reference
+RUN chmod -R a-w,a+rX /opt/mario-eval/reference
+USER 1000:1000
+ENV HOME=/tmp
+ENV PYTHONPATH=/opt/mario-eval
+WORKDIR /opt/mario-eval
+EXPOSE 8790
+CMD ["python3", "-u", "/opt/mario-eval/tools/mev_grader_server.py"]

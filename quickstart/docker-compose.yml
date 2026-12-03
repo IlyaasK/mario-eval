@@ -1,20 +1,14 @@
-# mario-eval agent environment.
+# mario-eval v5 agent environment (3-container trust boundary + pinned compute).
 #
-#   task   the container the agent works in (toolchain, emulator, profiler,
-#          grader, game source). It is attached ONLY to `sandbox`, an internal
-#          network with no route to the internet.
-#   proxy  the single way out: an allowlisting HTTPS proxy on both `sandbox`
-#          and the default network. Agents reach their model API through it
-#          (HTTPS_PROXY); every other destination is refused.
-#
-# Usage (from this directory):
-#   ../scripts/build-images.sh      # builds every image, in order
-#   cp .env.example .env            # model API keys for your agent CLI
-#   docker compose up -d
-#   ./shell.sh                      # shell in the task container
-#
-# /task (the agent's work, including the game's git history) lives in the
-# task-work volume and survives `docker compose down`.
+#   task        agent container (toolchain + game source, NO grader/reference).
+#               Attached ONLY to `sandbox` (internal, no internet route).
+#   mev-builder secret-free build sidecar (toolchain + canonical harness only;
+#               ZERO grader thresholds, reference caches, variants, or replays).
+#               Attached ONLY to `buildnet` (internal, unreachable from `task`).
+#   mev-grader  isolated grading sidecar (n64run + grader + public reference).
+#               Never executes untrusted submission `make` or `git`; delegates
+#               builds to `mev-builder` over `buildnet` via HTTP tar stream.
+#   proxy       allowlisting HTTPS proxy bridging `sandbox` and `egress`.
 name: mario-eval
 
 services:
@@ -27,6 +21,13 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    cpus: "${MEV_TASK_CPUS:-4.0}"
+    mem_reservation: "${MEV_TASK_MEM_RES:-4g}"
+    mem_limit: "${MEV_TASK_MEM_LIMIT:-12g}"
+    memswap_limit: "${MEV_TASK_MEM_LIMIT:-12g}"
+    pids_limit: 512
+    tmpfs:
+      - /tmp:size=4g,mode=1777,exec
     working_dir: /task/game
     environment:
       HTTPS_PROXY: "http://proxy:8888"
@@ -46,6 +47,35 @@ services:
       - agent-home:/home/agent
     command: ["sleep", "infinity"]
 
+  mev-builder:
+    image: mario-eval-builder:latest
+    pull_policy: never
+    container_name: mario-eval-builder
+    depends_on:
+      task:
+        condition: service_started
+    networks: [buildnet]
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    cpus: "${MEV_BUILDER_CPUS:-4.0}"
+    mem_limit: "${MEV_BUILDER_MEM_LIMIT:-8g}"
+    memswap_limit: "${MEV_BUILDER_MEM_LIMIT:-8g}"
+    pids_limit: 512
+    tmpfs:
+      - /tmp:size=4g,mode=1777,exec
+    environment:
+      MEV_JOBS: "4"
+      MEV_MAX_JOBS: "4"
+    volumes:
+      - task-work:/task:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8791/health').read()"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
   mev-grader:
     image: mario-eval-grader:latest
     pull_policy: never
@@ -53,13 +83,23 @@ services:
     depends_on:
       task:
         condition: service_started
-    networks: [sandbox]
+      mev-builder:
+        condition: service_healthy
+    networks: [sandbox, buildnet]
     user: "1000:1000"
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    cpus: "${MEV_GRADER_CPUS:-4.0}"
+    mem_limit: "${MEV_GRADER_MEM_LIMIT:-8g}"
+    memswap_limit: "${MEV_GRADER_MEM_LIMIT:-8g}"
+    pids_limit: 512
+    tmpfs:
+      - /tmp:size=4g,mode=1777
     environment:
       MEV_JOBS: "4"
+      MEV_MAX_JOBS: "4"
+      MEV_BUILDER_URL: "http://mev-builder:8791"
     volumes:
       - task-work:/task:ro
     healthcheck:
@@ -80,5 +120,7 @@ volumes:
 
 networks:
   sandbox:
+    internal: true
+  buildnet:
     internal: true
   egress: {}

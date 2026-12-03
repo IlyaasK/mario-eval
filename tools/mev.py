@@ -199,13 +199,35 @@ def _elf_ram_headroom_summary(elf):
         return ""
 
 
+def _is_safe_game_file(rel_path):
+    """Return True iff `rel_path` stays strictly inside `GAME` with zero symlinks
+    on any path component (prevents symlink escape from /task/game into /opt/mario-eval)."""
+    try:
+        rel = pathlib.PurePosixPath(str(rel_path))
+        if rel.is_absolute() or ".." in rel.parts:
+            return False
+        cur = GAME
+        for part in rel.parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return False
+        return cur.is_file() and str(cur.resolve()).startswith(str(GAME.resolve()) + os.sep)
+    except OSError:
+        return False
+
+
 def find_elf(cfg):
     if "elf" in cfg:
-        p = GAME / cfg["elf"]
-        if p.exists():
-            return p
+        if _is_safe_game_file(cfg["elf"]):
+            return GAME / cfg["elf"]
+        return None
     for p in GAME.rglob("*.elf"):
-        return p
+        try:
+            rel = p.relative_to(GAME).as_posix()
+        except ValueError:
+            continue
+        if _is_safe_game_file(rel):
+            return p
     return None
 
 
@@ -260,9 +282,11 @@ def build(clean=False, quiet_stdout=False, clear_last_check_on_fail=False):
 
     rom = GAME / cfg["rom"]
     if os.environ.get("MEV_SKIP_BUILD") == "1":
-        if not rom.is_file():
-            sys.exit(f"ROM not found at {rom} (run `mev build` first)")
+        if not _is_safe_game_file(cfg["rom"]):
+            sys.exit(f"ROM not found or disallowed symlink at {rom} (run `mev build` first)")
         return rom
+    if os.environ.get("MEV_NO_LOCAL_BUILD") == "1" or os.environ.get("MEV_BUILDER_URL"):
+        sys.exit("local `make` is disabled inside mev-grader (use `mev build` inside task or `mev check`)")
     jobs = str(max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 8)))
     base_cmd = cfg.get("build_cmd", ["make"])
     cmd = [base_cmd[0], f"-j{jobs}", *base_cmd[1:]] if base_cmd[0] == "make" else list(base_cmd)
@@ -493,12 +517,14 @@ def summarize(out_dir, workload, full_frames=240, as_json=False, cfg=None):
             print(f"  {dev:18s} {v:12.0f}")
 
 
-def _run_one_n64(rom, w_id, rpath, out_dir, frames, iargs, profile_path=None):
+def _run_one_n64(rom, w_id, rpath, out_dir, frames, iargs, profile_path=None, metrics_only=False):
     max_fields = max(1800, int(frames) * 18 + 600)
     wall_timeout = min(300, max(90, int(frames) * 2))
     cmd = ["n64run", "--rom", str(rom), "--replay", str(rpath),
            "--out", str(out_dir), "--frames", str(frames), "--max-fields", str(max_fields)]
     cmd += iargs
+    if metrics_only:
+        cmd.append("--metrics-only")
     if profile_path is not None:
         cmd += ["--profile", str(profile_path)]
     try:
@@ -559,7 +585,7 @@ def run_all_workloads(args):
     def _go(w):
         wid = w["id"]
         wdir = out / wid
-        _run_one_n64(rom, wid, CORPUS / w["replay"], wdir, frames, iargs)
+        _run_one_n64(rom, wid, CORPUS / w["replay"], wdir, frames, iargs, metrics_only=True)
         return wid, _load_metrics_and_base(wdir, wid)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
@@ -616,7 +642,7 @@ def run(args, profile=False):
     for r in iranges:
         iargs += ["--idle-range", r]
     samples_path = (out / "samples.txt") if profile else None
-    _run_one_n64(rom, args.workload, replay(args.workload), out / "run", frames, iargs, profile_path=samples_path)
+    _run_one_n64(rom, args.workload, replay(args.workload), out / "run", frames, iargs, profile_path=samples_path, metrics_only=True)
 
     if profile:
         top_n = getattr(args, "top", 25) or 25
@@ -637,34 +663,91 @@ def run(args, profile=False):
                     cmd += ["--exclude-range", r]
                 sh(cmd)
                 print(flush=True)
-            sections = [
-                (pathlib.Path(str(samples) + ".dmiss"), f"D-cache misses by faulting PC ({sample_frames} frames)", False),
-                (pathlib.Path(str(samples) + ".dmissaddr"), f"D-cache misses by data symbol / missed line ({sample_frames} frames)", True),
-                (pathlib.Path(str(samples) + ".imiss"), f"I-cache misses by function ({sample_frames} frames)", False),
-                (pathlib.Path(str(samples) + ".wb"), f"D-cache writebacks by last writer PC ({sample_frames} frames)", False),
-                (pathlib.Path(str(samples) + ".wb"), f"D-cache writebacks by data symbol ({sample_frames} frames)", True),
-            ]
-            for path, title, by_data in sections:
-                if not path.exists() or not path.stat().st_size:
-                    continue
-                print(title + ":", flush=True)
-                cmd = [sys.executable, symbolize, str(path), str(nm),
-                       "--top", str(top_n), "--frames", str(sample_frames), "--with-sizes"]
-                if by_data:
-                    cmd.append("--by-data-symbol")
-                sh(cmd)
-                print(flush=True)
-            imiss = pathlib.Path(str(samples) + ".imiss")
-            if imiss.exists() and imiss.stat().st_size:
-                print("Top 16 KB I-cache set conflict pairs (same addr mod 0x4000):", flush=True)
-                sh([sys.executable, symbolize, str(imiss), str(nm), "--icache-conflicts", "--top", "12"])
-                print(flush=True)
+            if not getattr(args, "brief", False):
+                sections = [
+                    (pathlib.Path(str(samples) + ".dmiss"), f"D-cache misses by faulting PC ({sample_frames} frames)", False),
+                    (pathlib.Path(str(samples) + ".dmissaddr"), f"D-cache misses by data symbol / missed line ({sample_frames} frames)", True),
+                    (pathlib.Path(str(samples) + ".imiss"), f"I-cache misses by function ({sample_frames} frames)", False),
+                    (pathlib.Path(str(samples) + ".wb"), f"D-cache writebacks by last writer PC ({sample_frames} frames)", False),
+                    (pathlib.Path(str(samples) + ".wb"), f"D-cache writebacks by data symbol ({sample_frames} frames)", True),
+                ]
+                for path, title, by_data in sections:
+                    if not path.exists() or not path.stat().st_size:
+                        continue
+                    print(title + ":", flush=True)
+                    cmd = [sys.executable, symbolize, str(path), str(nm),
+                           "--top", str(top_n), "--frames", str(sample_frames), "--with-sizes"]
+                    if by_data:
+                        cmd.append("--by-data-symbol")
+                    sh(cmd)
+                    print(flush=True)
+                imiss = pathlib.Path(str(samples) + ".imiss")
+                if imiss.exists() and imiss.stat().st_size:
+                    print("Top 16 KB I-cache set conflict pairs (same addr mod 0x4000):", flush=True)
+                    sh([sys.executable, symbolize, str(imiss), str(nm), "--icache-conflicts", "--top", "12"])
+                    print(flush=True)
     summarize(out / "run", args.workload, full_frames=cfg["frames"], as_json=getattr(args, "json", False), cfg=cfg)
     if not getattr(args, "json", False):
         print(f"\nraw output: {out}/run  (frames.jsonl, video.bin, audio.bin, obs.bin)")
         if profile:
             print(f"profile files: {out}/samples.txt{{,.dmiss,.dmissaddr,.imiss,.wb}}")
         print_time_remaining()
+
+
+def _request_remote_build(mode, play_smoke=False, include_play=True):
+    """Delegate untrusted submission builds to the secret-free `mev-builder`
+    sidecar over the internal `buildnet` network (P0-2/P0-C) and extract the
+    returned HTTP tar stream into a private scratch directory (zero shared
+    writable handoff mount, zero symlinks)."""
+    import http.client
+    import io
+    import tarfile
+    import urllib.parse
+
+    url = os.environ.get("MEV_BUILDER_URL", "").strip()
+    if not url:
+        return None
+    u = urllib.parse.urlparse(url)
+    host = u.hostname or "mev-builder"
+    port = u.port or 8791
+    body = json.dumps({
+        "mode": mode,
+        "play_smoke": bool(play_smoke),
+        "include_play": bool(include_play),
+        "mev_jobs": os.environ.get("MEV_JOBS", "4"),
+    }).encode("utf-8")
+    conn = http.client.HTTPConnection(host, port, timeout=1800)
+    try:
+        conn.request("POST", "/build", body=body, headers={"Content-Type": "application/json", "Content-Length": str(len(body))})
+        resp = conn.getresponse()
+        raw = resp.read()
+    except Exception as exc:
+        sys.exit(f"mev-builder connection failed ({url}): {exc}")
+    finally:
+        conn.close()
+    if resp.status != 200:
+        sys.exit(f"mev-builder error (HTTP {resp.status}): {raw.decode('utf-8', errors='replace').strip()}")
+    allowed = {
+        "manifest.json", "error.txt", "built.z64", "built.idle.json",
+        "built.isv.json", "built.meta.json", "play.z64", "build.log",
+    }
+    hdir = pathlib.Path(tempfile.mkdtemp(prefix="mev-remote-handoff-"))
+    try:
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+            for member in tf.getmembers():
+                if not member.isfile() or member.issym() or member.islnk():
+                    continue
+                name = pathlib.PurePosixPath(member.name).name
+                if name != member.name or name not in allowed:
+                    continue
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                (hdir / name).write_bytes(src.read())
+    except Exception as exc:
+        shutil.rmtree(hdir, ignore_errors=True)
+        sys.exit(f"mev-builder returned corrupt tar handoff: {exc}")
+    return hdir
 
 
 def check(args):
@@ -674,6 +757,7 @@ def check(args):
     out = pathlib.Path(tempfile.mkdtemp(prefix="mev-check-"))
     is_subset = bool(args.workloads)
     partial = is_subset or bool(args.fast)
+    as_json = bool(getattr(args, "json", False))
     prev_summary = None
     last_link = pathlib.Path("/tmp/mev-last-check/summary.json")
     if last_link.is_file():
@@ -689,14 +773,27 @@ def check(args):
     cmd = [sys.executable, "-m", "grader.grade", "grade", str(GAME), "--corpus", str(CORPUS),
            "--cache", str(CACHE), "--out", str(out)]
     handoff = None
+    remote_handoff = None
     try:
-        if args.fast:
+        if os.environ.get("MEV_BUILDER_URL"):
+            remote_handoff = _request_remote_build(
+                "fast" if args.fast else "full",
+                play_smoke=do_play_smoke,
+                include_play=(not args.fast),
+            )
+            blog = remote_handoff / "build.log"
+            if blog.is_file() and not blog.is_symlink():
+                shutil.copyfile(blog, out / "build.log")
+            cmd += ["--built", str(remote_handoff)]
+        elif args.fast:
             rom = build(quiet_stdout=True, clear_last_check_on_fail=(not is_subset))
             elf = find_elf(cfg)
+            if cfg.get("elf") and (elf is None or not elf.is_file()):
+                sys.exit("fast check aborted: linked ELF missing (run `mev build` first)")
             sys.path.insert(0, "/opt/mario-eval")
             from grader.grade import (
                 _verify_rom_matches_elf, idle_ranges, inspect_elf_metadata,
-                isv_ranges, verify_elf_harness,
+                isv_metadata, verify_elf_harness,
             )
             if cfg.get("elf") and elf:
                 elf_err = verify_elf_harness(elf, cfg, src_root=GAME)
@@ -714,7 +811,10 @@ def check(args):
             mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
             mev_obj_p = (GAME / mev_obj_rel) if mev_obj_rel else None
             if elf and isv_syms:
-                (handoff / "built.isv.json").write_text(json.dumps(isv_ranges(elf, isv_syms, mev_obj=mev_obj_p)))
+                isv_info = isv_metadata(elf, isv_syms, mev_obj=mev_obj_p)
+                if not isv_info.get("ranges"):
+                    sys.exit("fast check aborted: could not resolve ISViewer PC range in linked ELF")
+                (handoff / "built.isv.json").write_text(json.dumps(isv_info))
             if elf:
                 (handoff / "built.meta.json").write_text(json.dumps(inspect_elf_metadata(elf, src_root=GAME, cfg=cfg)))
             cmd += ["--built", str(handoff)]
@@ -726,6 +826,8 @@ def check(args):
     finally:
         if handoff is not None:
             shutil.rmtree(handoff, ignore_errors=True)
+        if remote_handoff is not None:
+            shutil.rmtree(remote_handoff, ignore_errors=True)
 
     summary_path = out / "summary.json"
     s = None
@@ -757,15 +859,28 @@ def check(args):
         except OSError:
             pass
 
+    if summary_path.is_file() and os.environ.get("MEV_SUMMARY_OUT_PATH"):
+        try:
+            shutil.copyfile(summary_path, os.environ["MEV_SUMMARY_OUT_PATH"])
+        except OSError:
+            pass
+    if as_json and s is not None:
+        print(json.dumps(s, indent=2))
+        sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
+
     if s is not None:
         try:
-            git_dirty = bool(subprocess.run(
-                ["git", "-C", str(GAME), "status", "--porcelain"],
-                capture_output=True, text=True,
-            ).stdout.strip())
-            if not is_subset:
+            if os.environ.get("MEV_NO_GIT") == "1":
+                git_dirty = os.environ.get("MEV_GIT_DIRTY") == "1"
+                head = os.environ.get("MEV_GIT_HEAD", "")
+            else:
+                git_dirty = bool(subprocess.run(
+                    ["git", "-C", str(GAME), "status", "--porcelain"],
+                    capture_output=True, text=True,
+                ).stdout.strip())
                 head = subprocess.run(["git", "-C", str(GAME), "rev-parse", "--short", "HEAD"],
-                                      capture_output=True, text=True).stdout.strip()
+                                      capture_output=True, text=True).stdout.strip() if not is_subset else ""
+            if not is_subset:
                 rec = {
                     "ts": round(time.time(), 2),
                     "git_head": head,
@@ -891,6 +1006,11 @@ def check(args):
                     print("Diagnostic profiles (non-scoring, do NOT affect primary): " + "  ".join(diag_parts))
 
             if s.get("status") != "valid":
+                print("  NOTE: Unmodified 1996 baseline passes 100% of gates — this failure is caused by your changes.")
+                if s.get("failures"):
+                    print("\nFailure summary:")
+                    for fl in s["failures"][:8]:
+                        print("  " + json.dumps(fl))
                 elf_sym = find_elf(cfg)
                 for gname, gval in s.get("gates", {}).items():
                     if not gval.get("pass", True):
@@ -905,6 +1025,13 @@ def check(args):
                                 if "first_fault_pc" in wv_disp and elf_sym:
                                     wv_disp["first_fault_pc"] = _symbolize_pc(elf_sym, wv_disp["first_fault_pc"])
                                 print(f"  {wk}: {json.dumps(wv_disp)}")
+                        else:
+                            # Cross-route failure (e.g. inconsistent visual variants across routes)
+                            reason_g = gval.get("reason") or "cross-route gate failed"
+                            print(f"\nFailed gate [{gname}]: {reason_g}")
+                            if gname == "video":
+                                for wk, wv in gval.get("workloads", {}).items():
+                                    print(f"  {wk}: matched={wv.get('matched_variant')} passing={wv.get('passing_variants')}")
         except Exception as exc:
             if r.stdout:
                 print(r.stdout, end="")
@@ -913,9 +1040,9 @@ def check(args):
         print(r.stdout, end="")
 
     if partial:
-        print(f"\npartial/fast report: {summary_path}  (run plain `mev check` for full clean + PLAY=1 + boot-smoke verification)")
+        print("\npartial/fast report saved to /tmp/mev-last-check/summary.json  (run plain `mev check` for full clean + PLAY=1 + boot-smoke verification)")
     else:
-        print(f"\nfull report: {summary_path} (symlink: /tmp/mev-last-check/summary.json)")
+        print("\nfull report saved to /tmp/mev-last-check/summary.json")
     print_time_remaining()
     sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
 
@@ -1095,6 +1222,10 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     max_isv_u = hw_cfg.get("max_isv_unauthorized_writes")
     max_f0_extra = hw_cfg.get("max_frame0_extra_ticks")
     min_rsp_aud_ratio = float(hw_cfg.get("min_rsp_aud_ratio", 0.0))
+    max_pi_direct = hw_cfg.get("max_pi_direct_cpu_reads_delta")
+    min_sp_aud_dma_ratio = float(hw_cfg.get("min_sp_aud_dma_writes_ratio", 0.0))
+    max_sync_haz_ratio = hw_cfg.get("max_rdp_missing_sync_hazards_ratio")
+    max_sync_haz_pad = int(hw_cfg.get("max_rdp_missing_sync_hazards_pad", 32))
     hi = m["highest_byte"]
     oob = int(m.get("oob_rdram_accesses", 0))
     rcoh = int(m.get("rdram_dma_coherence_errors", 0))
@@ -1109,6 +1240,13 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     rsp_aud_d = (int(cand["rows"][-1].get("rsp_aud_cycles", 0)) - int(cand["rows"][0].get("rsp_aud_cycles", 0))) if len(cand["rows"]) >= 2 else 0
     ref_rsp_aud_d = (int(ref["rows"][-1].get("rsp_aud_cycles", 0)) - int(ref["rows"][0].get("rsp_aud_cycles", 0))) if len(ref["rows"]) >= 2 else 0
     rsp_aud_ok = (rsp_aud_d >= max(1, int(ref_rsp_aud_d * min_rsp_aud_ratio))) if ref_rsp_aud_d > 0 else True
+    pi_direct_d = (int(cand["rows"][-1].get("pi_direct_cpu_reads", 0)) - int(cand["rows"][0].get("pi_direct_cpu_reads", 0))) if len(cand["rows"]) >= 2 else 0
+    sp_aud_dma_d = (int(cand["rows"][-1].get("sp_aud_dma_writes", 0)) - int(cand["rows"][0].get("sp_aud_dma_writes", 0))) if len(cand["rows"]) >= 2 else 0
+    ref_sp_aud_dma_d = (int(ref["rows"][-1].get("sp_aud_dma_writes", 0)) - int(ref["rows"][0].get("sp_aud_dma_writes", 0))) if len(ref["rows"]) >= 2 else 0
+    sp_aud_dma_ok = (sp_aud_dma_d >= max(1, int(ref_sp_aud_dma_d * min_sp_aud_dma_ratio))) if (min_sp_aud_dma_ratio > 0 and ref_sp_aud_dma_d > 0) else True
+    sync_haz_d = (int(cand["rows"][-1].get("rdp_missing_sync_hazards", 0)) - int(cand["rows"][0].get("rdp_missing_sync_hazards", 0))) if len(cand["rows"]) >= 2 else 0
+    ref_sync_haz_d = (int(ref["rows"][-1].get("rdp_missing_sync_hazards", 0)) - int(ref["rows"][0].get("rdp_missing_sync_hazards", 0))) if len(ref["rows"]) >= 2 else 0
+    sync_haz_ok = (sync_haz_d <= int(ref_sync_haz_d * float(max_sync_haz_ratio)) + max_sync_haz_pad) if (max_sync_haz_ratio is not None) else True
     hw_ok = (
         hi <= limit_ram and oob <= max_oob and rcoh <= max_rdram_coh
         and (max_coh is None or coh <= max_coh)
@@ -1116,7 +1254,8 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
         and (max_imrd_ub is None or imrd_ub <= int(max_imrd_ub))
         and (max_isv_u is None or isv_u <= int(max_isv_u))
         and (max_f0_extra is None or f0_extra <= int(max_f0_extra))
-        and rsp_aud_ok
+        and (max_pi_direct is None or pi_direct_d <= int(max_pi_direct))
+        and rsp_aud_ok and sp_aud_dma_ok and sync_haz_ok
         and uc == 0 and ua == 0 and syn <= max_syn
     )
 
@@ -1439,6 +1578,7 @@ def main():
     p_chk.add_argument("--fast", action="store_true", help="reuse incremental build and skip PLAY=1 rebuild")
     p_chk.add_argument("--play-smoke", action="store_true", help="boot and verify the PLAY=1 console ROM (default on plain `mev check`)")
     p_chk.add_argument("--no-play-smoke", action="store_true", help="skip PLAY=1 boot smoke on full `mev check`")
+    p_chk.add_argument("--json", action="store_true", help="emit machine-readable JSON summary")
     p_str = sub.add_parser("stress", help="run differential random-input stress tests against baseline.z64")
     p_str.add_argument("--frames", type=int, default=240, help="frames per course (default: 240)")
     p_str.add_argument("--seed", type=int, default=1337, help="PRNG seed for controller inputs (default: 1337)")
@@ -1457,6 +1597,7 @@ def main():
     p_prof.add_argument("workload", help="public course ID (bob, wf, jrb, ddd, bitfs, rr)")
     p_prof.add_argument("--frames", type=int, default=0, help="override frame count (default: workload frames)")
     p_prof.add_argument("--top", type=int, default=25, help="number of top functions/symbols to show (default: 25)")
+    p_prof.add_argument("--brief", action="store_true", help="show only CPU function hotspots and summary (compact output)")
     args = ap.parse_args()
     if args.cmd == "build":
         print(build(clean=args.clean))

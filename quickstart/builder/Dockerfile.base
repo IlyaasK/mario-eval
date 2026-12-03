@@ -1,0 +1,20 @@
+# Heavy cached base for `mario-eval-builder` (toolchain + python3 + _fast_video.so).
+# Rebuilt ONLY when toolchain or grader/fast_video.cpp changes.
+ARG GRADER_BASE=mario-eval-base:latest
+FROM ${GRADER_BASE} AS cpp_bits
+
+FROM mario-eval-toolchain:latest
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-numpy zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu \
+        || id -u agent >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash agent) \
+    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/harness
+COPY --from=cpp_bits --chown=root:root /opt/mario-eval/grader/_fast_video.so /opt/mario-eval/grader/_fast_video.so
+USER 1000:1000
+ENV HOME=/tmp
+ENV PYTHONPATH=/opt/mario-eval
+WORKDIR /opt/mario-eval
+EXPOSE 8791
+CMD ["python3", "-u", "/opt/mario-eval/tools/mev_builder_server.py"]

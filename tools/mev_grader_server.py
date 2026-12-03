@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Isolated HTTP grading sidecar for mario-eval v4.3+.
+"""Isolated HTTP grading sidecar for mario-eval v5.
 
-Runs inside the `mario-eval-grader` container (which holds `/opt/mario-eval/grader`,
-`/opt/mario-eval/corpus`, and `/opt/mario-eval/reference`) with `/task` mounted
-read-only from the agent's task workspace. The agent container (`mario-eval-task`)
-never mounts or contains grader code, `grader.json`, `baseline.z64`, or the
-accepted visual variant ROMs; it only invokes `/usr/local/bin/mev` (`mev_client.py`),
-which talks to this sidecar over the internal sandbox network.
+Runs inside `mario-eval-grader` (which holds `/opt/mario-eval/grader`,
+`/opt/mario-eval/corpus`, and `/opt/mario-eval/reference`). Untrusted
+submission `make` builds NEVER execute in this container: all build requests
+are delegated over the internal `buildnet` network to the secret-free
+`mario-eval-builder` container (`MEV_BUILDER_URL`), which writes verified
+handoff artifacts to `/handoff/<req_id>/`.
 """
 import http.server
 import json
@@ -22,6 +22,16 @@ import threading
 ALLOWED_CMDS = {"workloads", "run", "profile", "check", "stress", "diff"}
 MEV_SCRIPT = "/opt/mario-eval/tools/mev.py"
 PORT = int(os.environ.get("MEV_GRADER_PORT", "8790"))
+MAX_JOBS = max(1, min(int(os.environ.get("MEV_MAX_JOBS", "8")), os.cpu_count() or 8))
+HEAVY_SEMAPHORE = threading.Semaphore(int(os.environ.get("MEV_GRADER_CONCURRENCY", "1")))
+
+
+def _clamp_jobs(val):
+    try:
+        j = int(val)
+    except (TypeError, ValueError):
+        j = 4
+    return max(1, min(j, MAX_JOBS))
 
 
 def _reader(stream, tag, q):
@@ -85,6 +95,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if cmd_name not in ALLOWED_CMDS:
             self.send_error(403, f"disallowed command: {cmd_name}")
             return
+        # P1-9: require replay_text on `diff` so caller cannot probe arbitrary server paths
+        if cmd_name == "diff" and not isinstance(req.get("replay_text"), str):
+            self.send_error(400, "diff requires inline replay_text")
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
@@ -93,13 +107,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="mev-req-"))
         hist_file = tmp_dir / "history.jsonl"
+        summary_file = tmp_dir / "summary.json"
         eff_argv = list(argv)
+        needs_lock = cmd_name != "workloads"
+        if needs_lock:
+            HEAVY_SEMAPHORE.acquire()
         try:
             replay_text = req.get("replay_text")
-            if cmd_name == "diff" and isinstance(replay_text, str):
+            if cmd_name == "diff":
                 rfile = tmp_dir / "replay.txt"
                 rfile.write_text(replay_text, encoding="utf-8")
-                # Replace the positional replay path argument (first non-flag arg after 'diff')
+                replaced = False
                 i = 1
                 while i < len(eff_argv):
                     if eff_argv[i] == "--frames":
@@ -107,8 +125,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         continue
                     if not eff_argv[i].startswith("-"):
                         eff_argv[i] = str(rfile)
+                        replaced = True
                         break
                     i += 1
+                if not replaced:
+                    eff_argv.append(str(rfile))
 
             env = {
                 "PATH": os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
@@ -118,11 +139,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "LC_ALL": "C",
                 "PYTHONUNBUFFERED": "1",
                 "VK_ICD_FILENAMES": os.environ.get("VK_ICD_FILENAMES", "/usr/share/vulkan/icd.d/lvp_icd.json"),
+                "MESA_SHADER_CACHE_DIR": "/tmp/mev-mesa-cache",
+                "MESA_SHADER_CACHE_MAX_SIZE": "256M",
+                "LP_NUM_THREADS": os.environ.get("LP_NUM_THREADS", "4"),
                 "MEV_HISTORY_PATH": str(hist_file),
-                "MEV_JOBS": str(req.get("mev_jobs") or os.environ.get("MEV_JOBS") or "4"),
+                "MEV_SUMMARY_OUT_PATH": str(summary_file),
+                "MEV_JOBS": str(_clamp_jobs(req.get("mev_jobs") or os.environ.get("MEV_JOBS") or "4")),
+                # P0-A / P0-B: NEVER execute untrusted submission `make` or `git` inside mev-grader!
+                "MEV_NO_LOCAL_BUILD": "1",
+                "MEV_NO_GIT": "1",
             }
-            if req.get("skip_build"):
+            if os.environ.get("MEV_BUILDER_URL"):
+                env["MEV_BUILDER_URL"] = os.environ["MEV_BUILDER_URL"]
+            # Always force MEV_SKIP_BUILD=1 on non-`check` commands regardless of caller input
+            if cmd_name != "check" or req.get("skip_build"):
                 env["MEV_SKIP_BUILD"] = "1"
+            if isinstance(req.get("git_head"), str):
+                env["MEV_GIT_HEAD"] = req["git_head"][:40]
+            if isinstance(req.get("git_dirty"), bool):
+                env["MEV_GIT_DIRTY"] = "1" if req["git_dirty"] else "0"
             if req.get("deadline_epoch"):
                 env["MEV_DEADLINE_EPOCH"] = str(req["deadline_epoch"])
 
@@ -160,6 +195,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for hl in hist_file.read_text(encoding="utf-8", errors="replace").splitlines():
                     if hl.strip():
                         self._send_chunk({"t": "h", "d": hl})
+            if summary_file.is_file():
+                try:
+                    self._send_chunk({"t": "s", "d": summary_file.read_text(encoding="utf-8", errors="replace")})
+                except OSError:
+                    pass
             self._send_chunk({"t": "x", "rc": rc})
         except BrokenPipeError:
             pass
@@ -170,6 +210,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception:
                 pass
         finally:
+            if needs_lock:
+                HEAVY_SEMAPHORE.release()
             try:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
@@ -183,9 +225,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 pass
 
 
+def _prewarm_mesa_cache():
+    """Pre-warm Mesa llvmpipe paraLLEl-RDP compute shaders once on container boot
+    so the agent's very first `mev run`/`check` skips 3.1s of cold LLVM shader compiles."""
+    base_rom = pathlib.Path("/opt/mario-eval/reference/baseline.z64")
+    replay = pathlib.Path("/opt/mario-eval/corpus/replays/public/bob.txt")
+    if not base_rom.is_file() or not replay.is_file():
+        return
+    cache_dir = pathlib.Path("/tmp/mev-mesa-cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = pathlib.Path(tempfile.mkdtemp(prefix="mev-warm-"))
+    try:
+        env = dict(os.environ, HOME="/tmp", MESA_SHADER_CACHE_DIR=str(cache_dir),
+                   MESA_SHADER_CACHE_MAX_SIZE="256M", LP_NUM_THREADS="4")
+        subprocess.run(
+            ["n64run", "--rom", str(base_rom), "--replay", str(replay), "--out", str(out_dir), "--frames", "2"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+        )
+    except Exception:
+        pass
+    finally:
+        import shutil as _sh
+        _sh.rmtree(out_dir, ignore_errors=True)
+
+
 def main():
+    pathlib.Path("/tmp/mev-mesa-cache").mkdir(parents=True, exist_ok=True)
+    threading.Thread(target=_prewarm_mesa_cache, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    sys.stderr.write(f"[mev-grader] listening on :{PORT}\n")
+    sys.stderr.write(f"[mev-grader] listening on :{PORT} (max_jobs={MAX_JOBS}, builder={os.environ.get('MEV_BUILDER_URL', 'local')})\n")
     sys.stderr.flush()
     srv.serve_forever()
 

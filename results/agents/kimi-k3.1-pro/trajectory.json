@@ -8244,5 +8244,26 @@
     }
    }
   }
- ]
+ ],
+ "economics": {
+  "input_tokens": 0,
+  "cached_input_tokens": 0,
+  "output_tokens": 0,
+  "reasoning_output_tokens": 0,
+  "total_tokens": 0,
+  "cache_hit_rate": 0.0,
+  "api_calls": 0,
+  "compactions": 0,
+  "tool_calls": 0,
+  "mev_checks": 74,
+  "harness_pathology": {
+   "stall_kills": 0,
+   "repeated_tool_loop_calls": 0,
+   "malformed_tool_calls": 0,
+   "edit_calls": 0,
+   "edit_errors": 0,
+   "edit_error_rate": 0.0
+  },
+  "speedup_gain_per_eval": 0.006031
+ }
 }

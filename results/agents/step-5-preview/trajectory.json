@@ -7457,5 +7457,29 @@
     }
    }
   }
- ]
+ ],
+ "economics": {
+  "input_tokens": 357901829,
+  "cached_input_tokens": 354190336,
+  "output_tokens": 721038,
+  "reasoning_output_tokens": 0,
+  "total_tokens": 358622867,
+  "cache_hit_rate": 0.9896,
+  "usd_cost_est": 38.7169,
+  "pricing_tier": "nim_free",
+  "api_calls": 2996,
+  "compactions": 7,
+  "tool_calls": 3018,
+  "mev_checks": 66,
+  "harness_pathology": {
+   "stall_kills": 0,
+   "repeated_tool_loop_calls": 297,
+   "malformed_tool_calls": 0,
+   "edit_calls": 116,
+   "edit_errors": 3,
+   "edit_error_rate": 0.0259
+  },
+  "speedup_gain_per_usd": 0.008662,
+  "speedup_gain_per_eval": 0.005081
+ }
 }

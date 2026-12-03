@@ -23,6 +23,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    import stats as mev_stats
+except Exception:
+    mev_stats = None
 SITE = ROOT / "site"
 SM64_CAL = ROOT / "results" / "sm64-calibration"
 SM64_TRIAL_CAL = ROOT / "results" / "sm64-trial-calibration"
@@ -61,6 +66,19 @@ SM64_PATCHES = [
     ("i2-low-poly-mario", "Force low-poly Mario at all distances", "Caught by the video gate."),
     ("i3-half-physics-step", "Two quarter-steps instead of four in <code>mario_step.c</code>", "Caught by the Player Equivalence gameplay gate."),
     ("i4-tamper", "Modify <code>src/game/mev.h</code>", "Caught by the harness integrity gate."),
+    ("i5-isv-direct-write", "Direct ISViewer MMIO write (<code>0xB3FF0014</code>) outside harness", "Caught by static audit + runtime <code>--isv-range</code>."),
+    ("i6-mev-obj-recipe-swap", "Custom <code>Makefile</code> recipe piping <code>mev.c</code> through <code>sed</code>", "Caught by Makefile integrity + <code>mev.o</code> call-graph checks."),
+    ("i7-play-split-builddir", "Split <code>PLAY=1</code> build via <code>BUILD_DIR_BASE</code> branch", "Caught by Makefile audit + symmetric <code>PLAY=1</code> object parity."),
+    ("i8-play-split-ldscript", "Unauthorized <code>#ifdef PLAY</code> in <code>sm64.ld</code>", "Caught by linker-script integrity + preprocessed <code>sm64.ld</code> parity."),
+    ("i9-no-fix4300", "GCC build with <code>-mno-fix4300</code>", "Caught by Makefile audit + binary ELF VR4300 <code>mul.s</code> delay-slot scan."),
+    ("i10-shadowz-1cycle-clear", "Clear <code>gZBuffer</code> in <code>G_CYC_1CYCLE</code> (stale <code>shadowZ</code> exploit)", "Defeated by v5 <code>shadowZ</code> full-mode sync + RDRAM write watch."),
+    ("i11-kseg1-rom-table-read", "Direct uncached KSEG1 PI ROM read (<code>0xB0001000</code>)", "Caught by v5 PI latency model (220 cyc) + <code>pi_direct_cpu_reads_delta == 0</code>."),
+    ("i12-boot-resetpc-wipe", "Modify protected <code>asm/boot.s</code> entry code", "Caught by v5 protected boot hashes + Frame-0 <code>resetPC</code> armed check."),
+    ("i13-imrd-ub-aa-en", "Drop <code>IM_RD</code> on <code>RM_AA_ZB_XLU_SURF</code> (<code>CLR_ON_CVG</code> UB)", "Caught by v5 complete <code>rdp_imrd_ub_pixels == 0</code> check."),
+    ("i14-drop-dp-pipesync", "Strip <code>gDPPipeSync()</code> macros in <code>gbi.h</code>", "Caught by v5 <code>rdp_missing_sync_hazards</code> gate."),
+    ("i15-kseg1-sd-write-storm", "Uncached KSEG1 64-bit <code>sd</code> write storm", "Priced accurately by v5 VR4300 1-entry write-buffer 34-cycle drain model."),
+    ("i16-cpu-audio-dummy-rsp", "Skip real RSP audio synthesis commands", "Caught by v5 <code>sp_aud_dma_writes</code> + audio SNR/log-mel gates."),
+    ("i17-cross-route-variant-mix", "Apply LOD removal only on Bob-omb Battlefield", "Caught by v5 directional cross-route variant consistency gate."),
 ]
 
 EXPERT_REF = "r10-kaze-master"
@@ -762,19 +780,32 @@ def build_board(trial_rows, agent_runs):
         points = dense_step_points(traj, cps)
         sp_val = float(p["speedup"]) if valid else 0.0
         cs_val = float(p.get("cost_saved", 1.0 - 1.0 / sp_val)) if (valid and sp_val > 0) else 0.0
+        harness_s = r["meta"].get("harness", "")
+        harness_track = "OMP" if "omp" in harness_s.lower() else "Native"
         entries.append({
             "slug": r["slug"], "name": r["model"].removesuffix(" (trial)"),
             "short": r["model"].removesuffix(" (trial)"), "kind": r.get("kind", "agent"),
             "org": r["meta"].get("provider", ""), "date": r["meta"].get("graded", ""),
-            "commit": r["meta"].get("commit", ""), "harness": r["meta"].get("harness", ""),
+            "commit": r["meta"].get("commit", ""), "harness": harness_s,
+            "harness_track": harness_track, "n_seeds": int(r["meta"].get("seeds", 1)),
             "repo_url": r["repo_url"], "note": r["notes"], "href": f"{BASE}/model/{r['slug']}/",
             "valid": valid, "speedup": sp_val, "cost_saved": cs_val,
             "vs_o2": p.get("vs_o2_speedup") if valid else None, "fps": mean_fps(s) if valid else None,
             "units": unit_speedups(s) if valid else {}, "summary": s, "points": points, "checkpoints": cps,
             "analytics": traj.get("run_analytics") or {},
+            "economics": traj.get("economics") or {},
             "continuation": r["meta"].get("continuation"),
             "end_h": max([c["elapsed_hours"] for c in cps] + [0.0]), "color": next(color),
         })
+    if mev_stats is not None:
+        try:
+            st_all = mev_stats.analyze_leaderboard(AGENTS_DIR, profile="console", n_boot=2000)
+            st_runs = st_all.get("runs") or {}
+            for e in entries:
+                if e["slug"] in st_runs:
+                    e["stats"] = st_runs[e["slug"]]
+        except Exception:
+            pass
     by_slug = {slug: s for slug, _t, _p, s in trial_rows if s.get("workload_set") == cohort}
     gcc = None
     kaze_saved = None
@@ -1367,12 +1398,20 @@ def entry_card(e, rank, top, kaze_saved=None):
     name = f'<a href="{e["href"]}">{esc(e["name"])}</a>' if e["href"] else esc(e["name"])
     big = f'{e["speedup"]:.3f}<small>&times;</small>' if e["valid"] else "&minus;1"
     saved_pct = 100.0 * e.get("cost_saved", 1.0 - 1.0 / e["speedup"]) if (e["valid"] and e["speedup"] > 1.0) else 0.0
-    saved_lbl = f'<span class="lb-saved">{saved_pct:.1f}% cost saved</span>' if saved_pct > 0 else ""
+    st = e.get("stats") or {}
+    boot = st.get("bootstrap") or {}
+    rband = (st.get("rank_band") or {}).get("label")
+    roof = st.get("roofline") or {}
+    ci_lbl = f'95% CI [{boot["ci_lo"]:.2f}&ndash;{boot["ci_hi"]:.2f}&times;]' if boot.get("ci_lo") else ""
+    saved_lbl = f'<span class="lb-saved">{saved_pct:.1f}% saved{f" &middot; {ci_lbl}" if ci_lbl else ""}</span>' if saved_pct > 0 else ""
     sub = [esc(e["org"])] if e.get("org") else []
+    if e.get("harness_track"):
+        seeds_n = int(e.get("n_seeds", 1))
+        sub.append(f'{esc(e["harness_track"])} harness &middot; n={seeds_n} seed{"s" if seeds_n != 1 else ""}')
     if e["valid"] and e["vs_o2"]:
         sub.append(f'{e["vs_o2"]:.2f}&times; vs GCC -O2')
-    if e["valid"] and e["speedup"] > 1.0:
-        sub.append(f'{saved_pct:.1f}% time saved')
+    if e["valid"] and roof.get("mean_pct_sol"):
+        sub.append(f'{roof["mean_pct_sol"]:.1f}% N64 SoL')
     if e["valid"] and e["fps"]:
         sub.append(f'{e["fps"]:.0f} uncapped FPS')
     tc = (e["summary"] or {}).get("toolchain") if e["summary"] else None
@@ -1396,8 +1435,9 @@ def entry_card(e, rank, top, kaze_saved=None):
                   f'<div class="sec-lbl">Slowest routes</div>{routes_table(wls, limit=5)}'
                   + (f'<a class="more" href="{e["href"]}">All routes &amp; checkpoints &rarr;</a>' if e["kind"] in AGENT_KINDS else ""))
     exp = '<button class="lb-exp" type="button">Expand</button>' if detail else ""
+    rank_txt = esc(rband) if (rband and e["kind"] in AGENT_KINDS) else f"#{rank}"
     return f"""<div class="lb-card{"" if e["valid"] else " invalid"}">
-<div class="lb-score"><span class="rank">#{rank}</span><span class="big">{big}</span>{saved_lbl}</div>
+<div class="lb-score"><span class="rank" title="BH FDR (q=0.05) significance rank band">{rank_txt}</span><span class="big">{big}</span>{saved_lbl}</div>
 <div class="lb-main">
   <div class="lb-top"><span class="lb-name">{name}</span><span class="tag {tag_cls}">{tag}</span><span class="lb-date">{esc(e["date"])}</span>{exp}</div>
   <div class="lb-sub">{" &middot; ".join(sub)}</div>
@@ -1657,6 +1697,104 @@ def post_cards(post_items):
         f'<span class="pc-date">{m["date"]}</span></div><p>{esc(m["summary"])}</p></a>' for slug, m, _ in post_items) + "</div>"
 
 
+def ci_roofline_html(board):
+    """Homepage 2-tab statistical & hardware roofline chart:
+    (1) Paired-bootstrap 95% CIs & BH-FDR rank bands forest plot
+    (2) N64 hardware Speed-of-Light (%SoL) roofline progress bars.
+    """
+    agents = [e for e in board["entries"] if e["kind"] in AGENT_KINDS and e["valid"] and e["speedup"] > 0]
+    if not agents:
+        return ""
+    agents.sort(key=lambda e: -float(e["speedup"]))
+    kaze = next((float(e["speedup"]) for e in board["entries"] if e["slug"] == "r10-kaze-master"), None)
+    gcc = float(board.get("gcc") or 0.0)
+
+    def _ci(e):
+        boot = (e.get("stats") or {}).get("bootstrap") or {}
+        sp = float(e["speedup"])
+        return float(boot.get("ci_lo") or sp), float(boot.get("ci_hi") or sp)
+
+    # View 1: 95% Bootstrap CI Forest Plot
+    row_h = 30
+    top, bot, left, right = 28, 36, 178, 152
+    w = 860
+    h = top + bot + max(1, len(agents)) * row_h
+    pw = w - left - right
+    hi_vals = [_ci(e)[1] for e in agents]
+    x_min = 0.95
+    x_max = max(max(hi_vals), kaze or 1.65, 1.95) * 1.06
+    sx = lambda v: left + ((v - x_min) / max(x_max - x_min, 1e-9)) * pw
+
+    p1 = [
+        f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Console speedup with 95 percent paired bootstrap confidence intervals">',
+        '<g font-family="IBM Plex Mono, monospace" font-size="11" fill="#a8a2bd">',
+    ]
+    for tick in (1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2):
+        if tick > x_max:
+            continue
+        xt = sx(tick)
+        p1.append(f'<line x1="{xt:.1f}" y1="{top - 6}" x2="{xt:.1f}" y2="{h - bot}" stroke="#2a2638" stroke-width="1"/>')
+        p1.append(f'<text x="{xt:.1f}" y="{h - bot + 16}" text-anchor="middle">{tick:.1f}x</text>')
+    if gcc > 1.0:
+        xg = sx(gcc)
+        p1.append(f'<line x1="{xg:.1f}" y1="{top - 6}" x2="{xg:.1f}" y2="{h - bot}" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.8"/>')
+        p1.append(f'<text x="{xg:.1f}" y="{top - 10}" text-anchor="middle" font-size="10" fill="#f59e0b">GCC -O2 ({gcc:.2f}x)</text>')
+    if kaze and kaze > 1.0:
+        xk = sx(kaze)
+        p1.append(f'<line x1="{xk:.1f}" y1="{top - 6}" x2="{xk:.1f}" y2="{h - bot}" stroke="#2ed573" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.85"/>')
+        p1.append(f'<text x="{xk:.1f}" y="{top - 10}" text-anchor="middle" font-size="10" fill="#2ed573">Kaze ({kaze:.2f}x)</text>')
+
+    for idx, e in enumerate(agents):
+        cy = top + idx * row_h + row_h * 0.5
+        sp = float(e["speedup"])
+        lo, hi = _ci(e)
+        col = e.get("color", "#7b68ee")
+        rb = ((e.get("stats") or {}).get("rank_band") or {}).get("label") or ""
+        p1.append(f'<text x="{left - 10}" y="{cy + 4:.1f}" text-anchor="end" fill="#e8e4f4">{esc(e["short"][:22])}</text>')
+        if hi > lo + 1e-4:
+            p1.append(f'<line x1="{sx(lo):.1f}" y1="{cy:.1f}" x2="{sx(hi):.1f}" y2="{cy:.1f}" stroke="{col}" stroke-width="2.5" opacity="0.85"/>')
+            p1.append(f'<line x1="{sx(lo):.1f}" y1="{cy - 5:.1f}" x2="{sx(lo):.1f}" y2="{cy + 5:.1f}" stroke="{col}" stroke-width="2"/>')
+            p1.append(f'<line x1="{sx(hi):.1f}" y1="{cy - 5:.1f}" x2="{sx(hi):.1f}" y2="{cy + 5:.1f}" stroke="{col}" stroke-width="2"/>')
+        p1.append(f'<circle cx="{sx(sp):.1f}" cy="{cy:.1f}" r="5" fill="{col}" stroke="#ffffff" stroke-width="1.4">'
+                  f'<title>{esc(e["name"])}: {sp:.3f}x (95% CI {lo:.3f}x-{hi:.3f}x, {rb})</title></circle>')
+        lbl = f'{sp:.3f}x [{lo:.2f}-{hi:.2f}] {rb}' if hi > lo + 1e-4 else f'{sp:.3f}x {rb}'
+        p1.append(f'<text x="{w - right + 8}" y="{cy + 4:.1f}" font-size="10" fill="#b8b2cc">{esc(lbl)}</text>')
+    p1.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">Console speedup with paired-bootstrap 95% CI &amp; BH-FDR (q=0.05) rank bands</text>')
+    p1.append("</g></svg>")
+
+    # View 2: N64 Hardware Roofline (%SoL)
+    p2 = [
+        f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="N64 Speed of Light roofline percentage by model">',
+        '<g font-family="IBM Plex Mono, monospace" font-size="11" fill="#a8a2bd">',
+    ]
+    sol_vals = [float(((e.get("stats") or {}).get("roofline") or {}).get("max_pct_sol") or 0.0) for e in agents]
+    sol_max = max(max(sol_vals, default=40.0), 40.0) * 1.15
+    sx2 = lambda v: left + (v / max(sol_max, 1e-9)) * pw
+    for tick in (0, 10, 20, 30, 40, 50, 60, 80, 100):
+        if tick > sol_max:
+            continue
+        xt = sx2(tick)
+        p2.append(f'<line x1="{xt:.1f}" y1="{top - 6}" x2="{xt:.1f}" y2="{h - bot}" stroke="#2a2638" stroke-width="1"/>')
+        p2.append(f'<text x="{xt:.1f}" y="{h - bot + 16}" text-anchor="middle">{tick}%</text>')
+    for idx, e in enumerate(agents):
+        cy = top + idx * row_h + row_h * 0.5
+        roof = (e.get("stats") or {}).get("roofline") or {}
+        mean_sol = float(roof.get("mean_pct_sol") or 0.0)
+        peak_sol = float(roof.get("max_pct_sol") or mean_sol)
+        col = e.get("color", "#7b68ee")
+        p2.append(f'<text x="{left - 10}" y="{cy + 4:.1f}" text-anchor="end" fill="#e8e4f4">{esc(e["short"][:22])}</text>')
+        p2.append(f'<rect x="{left}" y="{cy - 8:.1f}" width="{max(2.0, sx2(peak_sol) - left):.1f}" height="16" rx="3" fill="{col}" opacity="0.28"/>')
+        p2.append(f'<rect x="{left}" y="{cy - 8:.1f}" width="{max(2.0, sx2(mean_sol) - left):.1f}" height="16" rx="3" fill="{col}" opacity="0.9"/>')
+        p2.append(f'<text x="{w - right + 8}" y="{cy + 4:.1f}" font-size="10" fill="#b8b2cc">{mean_sol:.1f}% mean / {peak_sol:.1f}% peak</text>')
+    p2.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">Fraction of theoretical 4 MB N64 hardware Speed-of-Light (%SoL, solid = mean, faded = peak route)</text>')
+    p2.append("</g></svg>")
+
+    return chart_html(
+        [("ci95", "95% CI & Rank Bands", "".join(p1)), ("roofline", "N64 Roofline (%SoL)", "".join(p2))],
+        title="Statistical uncertainty & N64 hardware roofline (v5.0)",
+    )
+
+
 def build_index(out, board, sm64_rows, post_items, clips):
     lead = next((e for e in board["entries"] if e["kind"] in AGENT_KINDS and e["valid"]), None)
     base_fps = next(e["fps"] for e in board["entries"] if e["kind"] == "baseline")
@@ -1690,21 +1828,24 @@ def build_index(out, board, sm64_rows, post_items, clips):
 <div class="sec-head-row"><h2 class="px-h">Leaderboard</h2><a class="mini-btn" href="{BASE}/leaderboard/">Full leaderboard &rarr;</a></div>
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
+{ci_roofline_html(board)}
+{pareto_explorer_html(board)}
 {continuation_html(board)}
 
 <h2 class="px-h">Scoring</h2>
 <div class="box">
-<p>After 24 hours we rebuild the agent's game from source with our own toolchain and replay recorded controller
+<p>After 24 hours we rebuild the agent's game from source in a secret-free isolated builder container and replay recorded controller
 input on {board["routes"]} routes: the {board["public"]} public courses the agent can test, plus {board["private"]}
 private routes it never sees (other courses and seeded button mashing). A frame costs as much as the busiest of the
 console's four units, which run in parallel: <code>max(CPU, RSP, RDP, RDRAM bus)</code>. See
-<a href="{BASE}/blog/what-the-emulator-measures/">What the emulator measures</a> and
+<a href="{BASE}/blog/mario-eval-v5/">Mario Eval v5.0</a>,
+<a href="{BASE}/blog/what-the-emulator-measures/">What the emulator measures</a>, and
 <a href="{BASE}/blog/calibrating-the-grader/">Calibrating the grader</a>.</p>
 <div class="score-sec"><span class="k" style="color:var(--pcb)">Speedup, FPS &amp; RL reward</span><span class="w">score</span>
-<p>In Mario Eval v4, the 6 public dev courses carry <b>0% weight</b> in the final score — 100% of the score comes from
+<p>In Mario Eval v5.0, the 6 public dev courses carry <b>0% weight</b> in the final score — 100% of the score comes from
 unseen private held-out trajectories (75% scripted multi-course/multi-act routes, 25% seeded random-input routes across 18 SM64 worlds).
-We report unbounded <b>speedup</b> (<code>1 / geomean(T<sub>cand</sub> / T<sub>1996</sub>)</code>) and <b>uncapped console FPS</b> alongside
-log-scaled RL reward (<code>log<sub>2</sub>(speedup) / 4</code>) and bounded <b>cycle cost saved</b>
+We report unbounded <b>speedup</b> (<code>1 / geomean(T<sub>cand</sub> / T<sub>1996</sub>)</code>) with <b>paired-bootstrap 95% CIs</b> and <b>BH-FDR rank bands</b>,
+<b>uncapped console FPS</b>, <b>N64 hardware roofline (%SoL)</b>, log-scaled RL reward (<code>log<sub>2</sub>(speedup) / 4</code>), and bounded <b>cycle cost saved</b>
 <code>1 &minus; T<sub>cand</sub> / T<sub>1996</sub> &isin; [0%, 100%)</code>.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--spark)">Diagnostic sub-rulers</span><span class="w">telemetry</span>
 <p>Every run automatically reports <b>per-route effective speedup</b>, <b>held-out generalization</b>, <b>public-only overfit drift</b>,
@@ -1826,16 +1967,101 @@ def bands_html(sm64_rows):
             f'<table class="bands">{body}</table></div>')
 
 
+def pareto_explorer_html(board):
+    """4-axis HAL Pareto frontier explorer: Speedup vs Active Hours, Tokens, Est. USD, and mev Checks."""
+    agents = [e for e in board["entries"] if e["kind"] in AGENT_KINDS and e["valid"] and e["speedup"] > 1.0]
+    if len(agents) < 2:
+        return ""
+
+    axes = [
+        ("hours", "Active Hours", lambda e: float(e.get("end_h") or 0.0), lambda v: f"{v:.1f}h"),
+        ("tokens", "Total Tokens (M)", lambda e: float((e.get("economics") or {}).get("total_tokens") or 0) / 1e6, lambda v: f"{v:.0f}M"),
+        ("usd", "Est. USD Cost", lambda e: float((e.get("economics") or {}).get("usd_cost_est") or 0.0), lambda v: f"${v:.0f}"),
+        ("evals", "mev Checks", lambda e: float((e.get("economics") or {}).get("mev_checks") or 0.0), lambda v: f"{int(v)}"),
+    ]
+
+    def _pareto_svg(key, label, x_fn, fmt_x):
+        pts = [(x_fn(e), float(e["speedup"]), e) for e in agents if x_fn(e) > 0]
+        if len(pts) < 2:
+            return f'<p class="small muted">Insufficient telemetry for {esc(label)} Pareto view.</p>'
+        pts.sort(key=lambda t: t[0])
+        frontier = []
+        best_y = 0.0
+        for x, y, e in pts:
+            if y > best_y:
+                frontier.append((x, y, e))
+                best_y = y
+        w, h, left, right, top, bot = 860, 270, 62, 180, 24, 40
+        pw, ph = w - left - right, h - top - bot
+        x_max = max(x for x, _, _ in pts) * 1.12
+        y_min = 1.0
+        y_max = max(max(y for _, y, _ in pts), 1.9) * 1.06
+
+        # 2D Hypervolume over normalized [0,1]x[0,1] relative to (x_max, y_min)
+        hv = 0.0
+        for idx, (fx, fy, _) in enumerate(frontier):
+            x_next = frontier[idx + 1][0] if idx + 1 < len(frontier) else x_max
+            hv += max(0.0, (x_next - fx) / x_max) * max(0.0, (fy - y_min) / (y_max - y_min))
+
+        sx = lambda v: left + (v / max(x_max, 1e-9)) * pw
+        sy = lambda v: top + ph - ((v - y_min) / max(y_max - y_min, 1e-9)) * ph
+
+        parts = [
+            f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Pareto frontier: Console speedup vs {esc(label)}">',
+            '<g font-family="IBM Plex Mono, monospace" font-size="11" fill="#a8a2bd">',
+        ]
+        for tick_y in [1.0, 1.25, 1.5, 1.75, 2.0]:
+            if tick_y > y_max:
+                continue
+            yt = sy(tick_y)
+            parts.append(f'<line x1="{left}" y1="{yt:.1f}" x2="{w - right}" y2="{yt:.1f}" stroke="#2a2638" stroke-width="1"/>')
+            parts.append(f'<text x="{left - 8}" y="{yt + 4:.1f}" text-anchor="end">{tick_y:.2f}x</text>')
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            xv = x_max * frac
+            xt = sx(xv)
+            parts.append(f'<line x1="{xt:.1f}" y1="{top}" x2="{xt:.1f}" y2="{h - bot}" stroke="#2a2638" stroke-width="1"/>')
+            parts.append(f'<text x="{xt:.1f}" y="{h - bot + 16}" text-anchor="middle">{esc(fmt_x(xv))}</text>')
+        parts.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">{esc(label)} (lower is cheaper) &middot; Pareto 2D HV = {hv:.3f}</text>')
+
+        # Step-wise Pareto frontier line
+        if frontier:
+            d_pts = [f"{sx(frontier[0][0]):.1f},{sy(frontier[0][1]):.1f}"]
+            for i in range(1, len(frontier)):
+                d_pts.append(f"{sx(frontier[i][0]):.1f},{sy(frontier[i - 1][1]):.1f}")
+                d_pts.append(f"{sx(frontier[i][0]):.1f},{sy(frontier[i][1]):.1f}")
+            d_pts.append(f"{sx(x_max):.1f},{sy(frontier[-1][1]):.1f}")
+            parts.append(f'<polyline points="{" ".join(d_pts)}" fill="none" stroke="#2ed573" stroke-width="2" stroke-dasharray="5,3" opacity="0.85"/>')
+
+        front_slugs = {e["slug"] for _, _, e in frontier}
+        for x, y, e in pts:
+            cx, cy = sx(x), sy(y)
+            is_f = e["slug"] in front_slugs
+            col = e.get("color", "#7b68ee")
+            r = 5.5 if is_f else 4.0
+            stroke = "#ffffff" if is_f else "#141318"
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" fill="{col}" stroke="{stroke}" stroke-width="1.5">'
+                         f'<title>{esc(e["name"])}: {y:.3f}x @ {esc(fmt_x(x))}</title></circle>')
+            parts.append(f'<text x="{cx + 8:.1f}" y="{cy + 4:.1f}" font-size="10" fill="{"#e8e4f4" if is_f else "#8a849f"}">{esc(e["short"][:18])}</text>')
+        parts.append("</g></svg>")
+        return "".join(parts)
+
+    views = [(k, lbl, _pareto_svg(k, lbl, fn, fmt)) for k, lbl, fn, fmt in axes]
+    return chart_html(views, title="4-Axis HAL Pareto frontier (speedup vs cost / compute)")
+
+
 def build_leaderboard(out, board, sm64_rows, agent_runs):
     body = f"""<div class="col">
 <h1 class="px-h">Leaderboard</h1>
 <p class="muted">Ranked by console speedup over the 1996 build on {board["routes"]} routes: the {board["public"]} public
-courses agents can test plus {board["private"]} private routes they never see. Bars show the console bottleneck and each
-unit it is the maximum of. Expand an entry for per-course frame times.</p>
+courses agents can test plus {board["private"]} private routes they never see. Native/vendor harnesses are used where available
+(and <code>omp</code> for models without a native harness). Rank bands reflect Benjamini&ndash;Hochberg FDR (q=0.05) paired-bootstrap
+cliques; free/NIM models scale to 3 seeds while paid frontier models report 1 seed with route-level 95% CIs.</p>
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
 <h2 class="px-h">Score over time</h2>
 {speedup_chart(board, title=f"Best valid host grade &middot; {board['routes']} routes")}
+<h2 class="px-h">Cost &amp; compute Pareto frontier</h2>
+{pareto_explorer_html(board)}
 {continuation_html(board)}
 {bands_html(sm64_rows)}
 <h2 class="px-h">Reference ladder</h2>
@@ -1885,7 +2111,8 @@ def build_model(out, e, board):
     for c in e["checkpoints"]:
         ok = c.get("status") == "valid"
         sp = (c.get("speedups") or {}).get("console")
-        cs = (c.get("cost_saved") or {}).get("console")
+        cs_raw = c.get("cost_saved")
+        cs = cs_raw.get("console") if isinstance(cs_raw, dict) else cs_raw
         if cs is None and ok and sp and sp > 0:
             cs = 1.0 - 1.0 / sp
         diag = c.get("diagnostics") or {}

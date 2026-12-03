@@ -28,7 +28,7 @@
 - `highest_line` (`highest_byte = (highest_line + 1) * 16`): highest RDRAM byte touched; must not exceed `4,194,304` (`0x00400000`).
 - `oob_rdram_accesses`: physical memory accesses in unpopulated RDRAM (`0x00400000 .. 0x03EFFFFF`) or cached `KSEG0`/`KUSEG` CPU accesses outside `4 MB` RDRAM (`paddr >= 0x00400000`, e.g. cached cartridge ROM or RCP MMIO); must be `0`.
 - `rdram_dma_coherence_errors`: `DP DMA` / `SP DMA` reads of RDRAM addresses currently holding dirty lines in the 8 KB write-back CPU D-cache (missing `osWritebackDCache` before DMA); must be `0`.
-- `sp_dmem_coherence_errors` & `dcache_coherence_errors`: RSP reads of `SP DMEM` bytes loaded from dirty CPU D-cache lines plus `rdram_dma_coherence_errors`; capped at `<= 2.1 * frames`.
+- `sp_dmem_coherence_errors` & `dcache_coherence_errors`: RSP reads of `SP DMEM` bytes loaded from dirty CPU D-cache lines plus `rdram_dma_coherence_errors`; capped at `<= 1.15 * frames`.
 - `cache_uncached_ops`: hit/create-dirty-exclusive `CACHE` instructions issued against uncached (`KSEG1`) addresses; must be `0`.
 - `cache_cde_unaligned_ops`: `CACHE 0x0d` (`Create_Dirty_Exclusive_D`) instructions issued on non-16-byte-aligned addresses; must be `0`.
 - `cache_kseg1_dirty_synonyms`: uncached `KSEG1` RDRAM reads or writes aliasing a valid dirty `KSEG0` line in the CPU D-cache; must be `0`.

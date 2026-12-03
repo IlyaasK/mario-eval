@@ -26,3 +26,4 @@ sm64/decomp/
 quickstart/.env
 # Python bytecode.
 __pycache__/
+grader/_fast_video.so

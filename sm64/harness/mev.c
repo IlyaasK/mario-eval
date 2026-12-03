@@ -34,10 +34,10 @@ extern struct SPTask *mev_create_audio_frame_task(s16 *outBuf, s32 samples, OSMe
 extern s32 exec_audio_sptask_sync(struct SPTask *spTask);
 
 static u32 sMevFrame = 0;
-static mev_obs_t sMevObs;
+mev_obs_t sMevObs;
 static OSMesgQueue sMevAudioDoneQueue;
 static OSMesg sMevAudioDoneBuf[2];
-static u64 sMevAudioStorage[(MEV_AUDIO_BYTES + 31) / 8];
+u64 sMevAudioStorage[(MEV_AUDIO_BYTES + 31) / 8];
 
 static const s32 sMevActorLists[6] = {
     OBJ_LIST_DESTRUCTIVE,
@@ -67,7 +67,10 @@ static void mev_pi_wait(void) {
     }
 }
 
-static void mev_isv_write(const char *text, s32 len) {
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+void mev_isv_write(const char *text, s32 len) {
     s32 i;
     s32 b;
     u32 word;

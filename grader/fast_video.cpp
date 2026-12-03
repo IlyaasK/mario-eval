@@ -5,13 +5,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
 #include <fstream>
+#include <mutex>
+#include <string>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 #include <zlib.h>
 
@@ -236,6 +243,42 @@ static inline void decode_luma_and_uniform(
     }
 }
 
+static inline void decode_chroma(
+    const uint8_t* raw,
+    float* cb,
+    float* cr,
+    int w,
+    int h,
+    int bpp
+) {
+    const int n = w * h;
+    if (bpp == 32) {
+        for (int i = 0; i < n; ++i) {
+            const uint8_t* p = raw + static_cast<size_t>(i) * 4;
+            uint8_t r5 = static_cast<uint8_t>(p[0] >> 3);
+            uint8_t g5 = static_cast<uint8_t>(p[1] >> 3);
+            uint8_t b5 = static_cast<uint8_t>(p[2] >> 3);
+            float r8 = static_cast<float>((r5 << 3) | (r5 >> 2));
+            float g8 = static_cast<float>((g5 << 3) | (g5 >> 2));
+            float b8 = static_cast<float>((b5 << 3) | (b5 >> 2));
+            cb[i] = 128.0f - 0.168736f * r8 - 0.331264f * g8 + 0.500000f * b8;
+            cr[i] = 128.0f + 0.500000f * r8 - 0.418688f * g8 - 0.081312f * b8;
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            uint16_t v = (static_cast<uint16_t>(raw[2 * i]) << 8) | raw[2 * i + 1];
+            uint8_t r5 = static_cast<uint8_t>((v >> 11) & 31);
+            uint8_t g5 = static_cast<uint8_t>((v >> 6) & 31);
+            uint8_t b5 = static_cast<uint8_t>((v >> 1) & 31);
+            float r8 = static_cast<float>((r5 << 3) | (r5 >> 2));
+            float g8 = static_cast<float>((g5 << 3) | (g5 >> 2));
+            float b8 = static_cast<float>((b5 << 3) | (b5 >> 2));
+            cb[i] = 128.0f - 0.168736f * r8 - 0.331264f * g8 + 0.500000f * b8;
+            cr[i] = 128.0f + 0.500000f * r8 - 0.418688f * g8 - 0.081312f * b8;
+        }
+    }
+}
+
 static double block_ssim_defect(
     const float* ly_a,
     const float* ly_b,
@@ -319,6 +362,7 @@ static void compute_video_ssim_metrics(
         for (int t = 0; t < n_workers; ++t) {
             pool.emplace_back([&]() {
                 std::vector<float> c_luma(n_px);
+                std::vector<float> r_cb, r_cr, c_cb, c_cr;
                 while (true) {
                     int i = next_f.fetch_add(1, std::memory_order_relaxed);
                     if (i >= frames) break;
@@ -337,7 +381,18 @@ static void compute_video_ssim_metrics(
                         if (cu && !ru) {
                             cand_defects[fi] = 1.0;
                         } else {
-                            cand_defects[fi] = block_ssim_defect(c_luma.data(), rl, w, h);
+                            double yd = block_ssim_defect(c_luma.data(), rl, w, h);
+                            if (r_cb.empty()) {
+                                r_cb.resize(n_px); r_cr.resize(n_px);
+                                c_cb.resize(n_px); c_cr.resize(n_px);
+                            }
+                            decode_chroma(rf, r_cb.data(), r_cr.data(), w, h, bpp);
+                            decode_chroma(cf, c_cb.data(), c_cr.data(), w, h, bpp);
+                            double cd = 0.5 * (
+                                block_ssim_defect(c_cb.data(), r_cb.data(), w, h) +
+                                block_ssim_defect(c_cr.data(), r_cr.data(), w, h)
+                            );
+                            cand_defects[fi] = std::max(yd, cd);
                         }
                     }
                 }
@@ -483,8 +538,10 @@ extern "C" int compare_video_v4(
     }
     if (io_err.load() != 0) return io_err.load();
 
-    // Fast path 0: entire video matches orig byte-for-byte (0 variant decompression!).
-    if (std::memcmp(cand_buf.data(), ref_bufs[0].data(), total_bytes) == 0) {
+    // Fast path 0: entire video matches orig byte-for-byte (only when single ref or
+    // pass_mask is not requested, so cross-route variant intersection stays exact).
+    if ((out_pass_mask == nullptr || n_ref_paths == 1)
+        && std::memcmp(cand_buf.data(), ref_bufs[0].data(), total_bytes) == 0) {
         *out_pass = 1;
         *out_worst_frac = 0.0;
         *out_worst_frame = -1;
@@ -537,7 +594,7 @@ extern "C" int compare_video_v4(
         }
         for (auto& th : pool) th.join();
     }
-    if (any_need_variants.load() == 0) {
+    if (any_need_variants.load() == 0 && (out_pass_mask == nullptr || n_ref_paths == 1)) {
         *out_pass = 1;
         *out_worst_frac = 0.0;
         *out_worst_frame = -1;
@@ -998,10 +1055,11 @@ extern "C" int compare_obs_sm64_fast(
         bool frame_failed = false;
 
         // Exact fields: frame (w0), level_area (w1), mario_action (w4),
-        // mario_stats[4] (w20..23), actor_count (w31).
+        // mario_flags (w6), mario_stats[4] (w20..23), actor_count (w31).
         if (be32(rf + 0 * 4) != be32(cf + 0 * 4) ||
             be32(rf + 1 * 4) != be32(cf + 1 * 4) ||
             be32(rf + 4 * 4) != be32(cf + 4 * 4) ||
+            be32(rf + 6 * 4) != be32(cf + 6 * 4) ||
             std::memcmp(rf + 20 * 4, cf + 20 * 4, 16) != 0 ||
             be32(rf + 31 * 4) != be32(cf + 31 * 4)) {
             frame_exact_ok = false;
@@ -1010,12 +1068,26 @@ extern "C" int compare_obs_sm64_fast(
 
         double max_excess_ratio = 0.0;
         // Float tolerances: mario_pos (w8..10), mario_vel (w11..13),
-        // mario_floor_height (w15), cam_pos (w24..26), cam_focus (w27..29).
+        // mario_floor_height (w15), mario_ceil_height (w16),
+        // cam_pos (w24..26), cam_focus (w27..29).
         check_vec_tol(rf + 8 * 4,  cf + 8 * 4,  3, tol_mario_pos,    max_excess_ratio, frame_failed, &worst_drift);
         check_vec_tol(rf + 11 * 4, cf + 11 * 4, 3, tol_mario_vel,    max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 15 * 4, cf + 15 * 4, 1, tol_floor_height, max_excess_ratio, frame_failed, nullptr);
+        check_vec_tol(rf + 16 * 4, cf + 16 * 4, 1, tol_floor_height, max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 24 * 4, cf + 24 * 4, 3, tol_cam_pos,      max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 27 * 4, cf + 27 * 4, 3, tol_cam_focus,    max_excess_ratio, frame_failed, nullptr);
+        // mario_angles[3] (w17..19): signed 16-bit angles wrapped mod 65536, tol <= 4 units (~0.02 deg)
+        for (int k = 0; k < 3; ++k) {
+            uint32_t ra = be32(rf + (17 + k) * 4);
+            uint32_t ca = be32(cf + (17 + k) * 4);
+            int32_t diff = static_cast<int16_t>(static_cast<uint16_t>(ra - ca));
+            int32_t ad = diff < 0 ? -diff : diff;
+            if (ad > 4) {
+                frame_failed = true;
+                double r = static_cast<double>(ad) / 4.0;
+                if (r > max_excess_ratio) max_excess_ratio = r;
+            }
+        }
 
         bool actor_miss = false;
         if (actor_tol >= 0.0) {
@@ -1115,15 +1187,36 @@ extern "C" int compare_obs_sm64_fast(
 }
 
 // Direct binary scan of 32-bit big-endian MIPS ELF executable PROGBITS sections
-// for `lui $rt, <imm16>` and MIPS trap instructions (teq/tne/tlt/tltu/tge/tgeu
-// + immediate variants), replacing two slow `mips64-elf-objdump -d` passes.
-extern "C" int scan_elf_mips_words(
+// for `lui $rt, <imm16>`, MIPS trap instructions, and NEC VR4300 silicon
+// mul.s/mul.d-in-branch-delay-slot erratum hazards (-mfix4300 enforcement).
+static inline bool is_mips_branch_or_jump(uint32_t insn) {
+    const uint32_t op = insn >> 26;
+    if (op == 0u) {
+        const uint32_t fn = insn & 0x3fu;
+        return fn == 0x08u || fn == 0x09u;  // jr, jalr
+    }
+    if (op == 1u) {
+        const uint32_t rt = (insn >> 16) & 0x1fu;
+        // bltz/bgez/bltzl/bgezl/bltzal/bgezal/bltzall/bgezall
+        return (rt <= 0x03u) || (rt >= 0x10u && rt <= 0x13u);
+    }
+    if (op == 2u || op == 3u) return true;  // j, jal
+    if ((op >= 4u && op <= 7u) || (op >= 0x14u && op <= 0x17u)) return true;  // beq/bne/blez/bgtz (+likely)
+    if (op == 0x11u) {
+        const uint32_t rs = (insn >> 21) & 0x1fu;
+        return rs == 0x08u;  // bc1f/bc1t/bc1fl/bc1tl
+    }
+    return false;
+}
+
+extern "C" int scan_elf_mips_v5(
     const char* elf_path,
     uint32_t lui_imm16,
     int* out_lui_hits,
-    int* out_trap_hits
+    int* out_trap_hits,
+    int* out_vr4300_mul_hazards
 ) {
-    if (!elf_path || !out_lui_hits || !out_trap_hits) return 1;
+    if (!elf_path || !out_lui_hits || !out_trap_hits || !out_vr4300_mul_hazards) return 1;
     std::ifstream f(elf_path, std::ios::binary | std::ios::ate);
     if (!f) return 2;
     std::streamsize sz = f.tellg();
@@ -1133,7 +1226,6 @@ extern "C" int scan_elf_mips_words(
     if (!f.read(reinterpret_cast<char*>(buf.data()), sz)) return 4;
 
     const uint8_t* d = buf.data();
-    // Require 32-bit (ELFCLASS32 = 1) big-endian (ELFDATA2MSB = 2) MIPS (EM_MIPS = 8) ELF.
     if (d[0] != 0x7f || d[1] != 'E' || d[2] != 'L' || d[3] != 'F') return 5;
     if (d[4] != 1 || d[5] != 2) return 6;
     if (be16(d + 18) != 8) return 7;
@@ -1147,6 +1239,7 @@ extern "C" int scan_elf_mips_words(
     const uint32_t target_lui = 0x3c000000u | (lui_imm16 & 0xffffu);
     int lui_hits = 0;
     int trap_hits = 0;
+    int mul_hazards = 0;
 
     for (uint16_t s = 0; s < shnum; ++s) {
         const uint8_t* sh = d + shoff + static_cast<size_t>(s) * shentsize;
@@ -1154,15 +1247,21 @@ extern "C" int scan_elf_mips_words(
         const uint32_t sh_flags = be32(sh + 8);
         const uint32_t sh_offset = be32(sh + 16);
         const uint32_t sh_size = be32(sh + 20);
-        // SHT_PROGBITS (1) with SHF_EXECINSTR (0x4)
         if (sh_type != 1u || (sh_flags & 0x4u) == 0u || sh_size < 4u) continue;
         if (static_cast<uint64_t>(sh_offset) + sh_size > buf.size()) return 10;
         const uint32_t n_words = sh_size >> 2;
         const uint8_t* p = d + sh_offset;
+        uint32_t prev_insn = 0u;
         for (uint32_t i = 0; i < n_words; ++i, p += 4) {
             const uint32_t insn = be32(p);
             if ((insn & 0xffe0ffffu) == target_lui && ((insn >> 16) & 0x1fu) != 0u) {
                 ++lui_hits;
+            }
+            // VR4300 erratum: mul.s (0x46000002) or mul.d (0x46200002) in a branch delay slot.
+            if (i > 0u && ((insn & 0xffe0003fu) == 0x46000002u || (insn & 0xffe0003fu) == 0x46200002u)) {
+                if (is_mips_branch_or_jump(prev_insn)) {
+                    ++mul_hazards;
+                }
             }
             const uint32_t op = insn >> 26;
             if (op == 0u) {
@@ -1176,10 +1275,228 @@ extern "C" int scan_elf_mips_words(
                     ++trap_hits;
                 }
             }
+            prev_insn = insn;
         }
     }
 
     *out_lui_hits = lui_hits;
     *out_trap_hits = trap_hits;
+    *out_vr4300_mul_hazards = mul_hazards;
+    return 0;
+}
+
+extern "C" int scan_elf_mips_words(
+    const char* elf_path,
+    uint32_t lui_imm16,
+    int* out_lui_hits,
+    int* out_trap_hits
+) {
+    int mul_hazards = 0;
+    return scan_elf_mips_v5(elf_path, lui_imm16, out_lui_hits, out_trap_hits, &mul_hazards);
+}
+
+namespace {
+
+static inline bool ends_with(const std::string& s, const char* suf) {
+    size_t slen = std::strlen(suf);
+    return s.size() >= slen && std::memcmp(s.data() + s.size() - slen, suf, slen) == 0;
+}
+
+static inline bool is_build_filename(const std::string& fname) {
+    if (fname == "Makefile" || fname == "makefile" || fname == "GNUmakefile") return true;
+    if (fname.rfind("Makefile.", 0) == 0) return true;
+    if (ends_with(fname, ".mk") || ends_with(fname, ".ld") || ends_with(fname, ".ld.in")
+        || ends_with(fname, ".sh") || ends_with(fname, ".py")) {
+        return true;
+    }
+    return false;
+}
+
+static inline bool ci_contains(const std::string& hay, const char* needle_lower, size_t nlen) {
+    if (hay.size() < nlen) return false;
+    const char* p = hay.data();
+    const size_t lim = hay.size() - nlen;
+    for (size_t i = 0; i <= lim; ++i) {
+        size_t j = 0;
+        for (; j < nlen; ++j) {
+            unsigned char c = static_cast<unsigned char>(p[i + j]);
+            if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + 32);
+            if (c != static_cast<unsigned char>(needle_lower[j])) break;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+// Fast conservative pre-filter for audit_submission_integrity():
+// Returns true if the non-binary text file contains ANY byte sequence that could
+// possibly match ANY integrity regex (after joining `\\\r?\n` line continuations).
+// False positives are harmless (Python runs full exact regexes on returned candidates);
+// false negatives are impossible because every regex literal anchor is listed below.
+static bool text_file_needs_python_audit(const std::string& full_path) {
+    int fd = ::open(full_path.c_str(), O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return true;
+    uint8_t head[4096];
+    ssize_t n0 = ::read(fd, head, sizeof(head));
+    if (n0 <= 0) {
+        ::close(fd);
+        return false;
+    }
+    if (std::memchr(head, 0, static_cast<size_t>(n0)) != nullptr) {
+        ::close(fd);
+        return false;
+    }
+    std::string raw(reinterpret_cast<const char*>(head), static_cast<size_t>(n0));
+    uint8_t chunk[32768];
+    while (true) {
+        ssize_t nr = ::read(fd, chunk, sizeof(chunk));
+        if (nr <= 0) break;
+        raw.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(nr));
+    }
+    ::close(fd);
+
+    // Strip backslash-newline continuations (C translation phase 2)
+    std::string norm;
+    if (raw.find('\\') != std::string::npos) {
+        norm.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                if (raw[i + 1] == '\n') { i += 1; continue; }
+                if (raw[i + 1] == '\r' && i + 2 < raw.size() && raw[i + 2] == '\n') { i += 2; continue; }
+            }
+            norm.push_back(raw[i]);
+        }
+    } else {
+        norm.swap(raw);
+    }
+
+    // Check case-sensitive anchors first (super fast memmem / string::find)
+    static const char* const kNeedles[] = {
+        "PLAY", "@mev", "\"@", "'@", "mev_", "MEV_", "sMev", "ISV_", "SM64_MEV_H",
+        "bzero", "gMarioState", "gLakituState", "gObjectLists", "gCurrLevelNum",
+        "gCurrAreaIndex", "gGlobalTimer", "gAudioRandom", "gControllers",
+        "gControllerPads", "gControllerBits",
+        "-include", "-imacros", "-Xpreprocessor", "--wrap", "--defsym",
+        "-mno-fix4300", "-mfix4300", "BUILD_DIR", "MAKECMDGOALS", "DEFINES",
+        "thread1_idle",
+    };
+    for (const char* k : kNeedles) {
+        if (norm.find(k) != std::string::npos) return true;
+    }
+    // Case-insensitive ISViewer MMIO hex prefixes (0xB3FFxxxx / 0x13FFxxxx)
+    if (ci_contains(norm, "b3ff", 4) || ci_contains(norm, "13ff", 4)) return true;
+    return false;
+}
+
+}  // namespace
+
+// Fast multi-threaded directory walker & binary/text pre-filter for audit_submission_integrity.
+// Output records separated by '\n':
+//   D\t<rel_path>  -> disallowed symlink directory
+//   L\t<rel_path>  -> disallowed symlink file
+//   C\t<rel_path>  -> candidate file for Python full regex/PLAY-block audit
+// Returns 0 on success, -2 if out_buf is too small (*out_len set to required size).
+extern "C" int audit_prefilter_tree(
+    const char* root_path,
+    int threads,
+    char* out_buf,
+    size_t out_cap,
+    size_t* out_len
+) {
+    if (!root_path || !out_len) return -1;
+    std::string root(root_path);
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+
+    struct Entry {
+        std::string full;
+        std::string rel;
+    };
+    std::vector<Entry> regular_text_candidates;
+    regular_text_candidates.reserve(4096);
+    std::vector<std::string> immediate_records;
+    immediate_records.reserve(256);
+
+    // BFS directory walk without following symlinks
+    std::vector<std::pair<std::string, std::string>> stack;
+    stack.emplace_back(root, "");
+    while (!stack.empty()) {
+        auto [cur_full, cur_rel] = std::move(stack.back());
+        stack.pop_back();
+        DIR* dir = ::opendir(cur_full.c_str());
+        if (!dir) continue;
+        while (struct dirent* ent = ::readdir(dir)) {
+            const char* name = ent->d_name;
+            if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+            std::string sname(name);
+            if (sname == ".git") continue;
+            if (cur_rel.empty() && (sname == "build" || sname.rfind("build_", 0) == 0)) continue;
+            std::string child_full = cur_full + "/" + sname;
+            std::string child_rel = cur_rel.empty() ? sname : (cur_rel + "/" + sname);
+            struct stat st;
+            if (::lstat(child_full.c_str(), &st) != 0) continue;
+            if (S_ISLNK(st.st_mode)) {
+                struct stat tgt;
+                if (::stat(child_full.c_str(), &tgt) == 0 && S_ISDIR(tgt.st_mode)) {
+                    immediate_records.push_back("D\t" + child_rel);
+                } else {
+                    immediate_records.push_back("L\t" + child_rel);
+                }
+                continue;
+            }
+            if (S_ISDIR(st.st_mode)) {
+                stack.emplace_back(std::move(child_full), std::move(child_rel));
+            } else if (S_ISREG(st.st_mode)) {
+                if (is_build_filename(sname)) {
+                    immediate_records.push_back("C\t" + child_rel);
+                } else {
+                    regular_text_candidates.push_back({std::move(child_full), std::move(child_rel)});
+                }
+            }
+        }
+        ::closedir(dir);
+    }
+
+    const int n_files = static_cast<int>(regular_text_candidates.size());
+    const int n_workers = std::max(1, std::min(threads > 0 ? threads : 4, std::max(1, n_files / 32)));
+    std::atomic<int> next_idx{0};
+    std::vector<std::vector<std::string>> thread_hits(static_cast<size_t>(n_workers));
+
+    std::vector<std::thread> pool;
+    pool.reserve(static_cast<size_t>(n_workers));
+    for (int t = 0; t < n_workers; ++t) {
+        pool.emplace_back([&, t]() {
+            auto& hits = thread_hits[static_cast<size_t>(t)];
+            while (true) {
+                int i = next_idx.fetch_add(1, std::memory_order_relaxed);
+                if (i >= n_files) break;
+                const auto& e = regular_text_candidates[static_cast<size_t>(i)];
+                if (text_file_needs_python_audit(e.full)) {
+                    hits.push_back("C\t" + e.rel);
+                }
+            }
+        });
+    }
+    for (auto& th : pool) th.join();
+
+    std::string joined;
+    joined.reserve(immediate_records.size() * 48 + 4096);
+    for (const auto& r : immediate_records) {
+        joined.append(r);
+        joined.push_back('\n');
+    }
+    for (const auto& hits : thread_hits) {
+        for (const auto& r : hits) {
+            joined.append(r);
+            joined.push_back('\n');
+        }
+    }
+
+    *out_len = joined.size();
+    if (!out_buf || joined.size() > out_cap) {
+        return -2;
+    }
+    if (!joined.empty()) {
+        std::memcpy(out_buf, joined.data(), joined.size());
+    }
     return 0;
 }

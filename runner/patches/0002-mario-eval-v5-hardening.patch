@@ -1,0 +1,389 @@
+diff --git i/ares/n64/cpu/cpu.hpp w/ares/n64/cpu/cpu.hpp
+--- i/ares/n64/cpu/cpu.hpp
++++ w/ares/n64/cpu/cpu.hpp
+@@ -54,7 +54,7 @@
+   auto raiseCoprocessor1Exception() -> void;
+   auto icacheFillLine(u64 vaddr, u32 paddr) -> void;
+   auto uncachedRdramRead(u32 paddr) -> void;
+-  auto uncachedRdramWrite(u32 paddr) -> void;
++  auto uncachedRdramWrite(u32 paddr, u32 size) -> void;
+   auto icacheFillLineProfiled(u64 vaddr, u32 paddr) -> void;
+   auto isSelfBranch(u32 pc, u32 instruction) -> bool;
+ 
+@@ -1311,8 +1311,10 @@
+       s64 trapExceptions;                 //mario-eval: MIPS TRAP (code 13, e.g. GCC -mdivide-traps TEQ)
+       s64 firstFaultCode;                 //mario-eval: Cause.ExcCode of first synchronous fault
+       s64 firstFaultPC;                   //mario-eval: faulting PC of first synchronous fault
++      s64 piDirectCpuReads;               //mario-eval: direct KSEG1 CPU reads to PI Cartridge ROM after boot
++      s64 writeBufferFreeClock;           //mario-eval: master-clock timestamp when VR4300 1-entry write buffer drains
+     };
+-    s64 data[17];
++    s64 data[19];
+     Profile() : data{0} {}
+   } profile;
+ 
+diff --git i/ares/n64/cpu/memory.cpp w/ares/n64/cpu/memory.cpp
+--- i/ares/n64/cpu/memory.cpp
++++ w/ares/n64/cpu/memory.cpp
+@@ -161,6 +161,10 @@
+ //4-word line write-back. Also detect KSEG1 uncached accesses that alias a dirty
+ //KSEG0 D-cache line (cache synonym hazard on real VR4300 hardware).
+ auto CPU::uncachedRdramRead(u32 paddr) -> void {
++  s64 now = sampler.base + Thread::clock;
++  if(now < profile.writeBufferFreeClock) {
++    step(profile.writeBufferFreeClock - now);
++  }
+   step(40 * 2);
+   profile.uncachedReads++;
+   if(!rdram.footprint.armed) {
+@@ -170,8 +174,15 @@
+   }
+ }
+ 
+-auto CPU::uncachedRdramWrite(u32 paddr) -> void {
+-  step(10 * 2);
++auto CPU::uncachedRdramWrite(u32 paddr, u32 size) -> void {
++  // VR4300 1-entry uncached write buffer: consecutive writes stall until the
++  // prior bus transaction drains, and 64-bit stores (sd) drain two 32-bit beats.
++  s64 now = sampler.base + Thread::clock;
++  if(now < profile.writeBufferFreeClock) {
++    step(profile.writeBufferFreeClock - now);
++  }
++  step(4 * 2);
++  profile.writeBufferFreeClock = (sampler.base + Thread::clock) + (size >= 8 ? 34 * 2 : 18 * 2);
+   profile.uncachedWrites++;
+   if(!rdram.footprint.armed) {
+     u32 la = paddr & ~15u;
+@@ -190,6 +201,13 @@
+   }
+   if(access.cache) return icache.fetch(access.vaddr, paddr, cpu);
+   if(paddr <= 0x03ef'ffff) uncachedRdramRead(paddr);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(36 * 2);
++  else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    step(220 * 2);
++    if(!rdram.footprint.armed && paddr >= 0x1000'0000u) {
++      profile.piDirectCpuReads++;
++    }
++  }
+   return busRead<Word>(paddr);
+ }
+ 
+@@ -205,6 +223,13 @@
+   }
+   if(access.cache) return dcache.read<Size>(access.vaddr, paddr);
+   if(paddr <= 0x03ef'ffff) uncachedRdramRead(paddr);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(36 * 2);
++  else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    step(220 * 2);
++    if(!rdram.footprint.armed && paddr >= 0x1000'0000u) {
++      profile.piDirectCpuReads++;
++    }
++  }
+   return busRead<Size>(paddr);
+ }
+ 
+@@ -229,7 +254,11 @@
+     rdram.footprint.oobAccesses++;
+   }
+   if(access.cache) return dcache.write<Size>(access.vaddr, paddr, data), true;
+-  if(paddr <= 0x03ef'ffff) uncachedRdramWrite(paddr);
++  if(paddr <= 0x03ef'ffff) uncachedRdramWrite(paddr, Size);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(20 * 2);
++  else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    step(220 * 2);
++  }
+   return busWrite<Size>(paddr, data), true;
+ }
+ 
+diff --git i/ares/n64/rdp/rdp.cpp w/ares/n64/rdp/rdp.cpp
+--- i/ares/n64/rdp/rdp.cpp
++++ w/ares/n64/rdp/rdp.cpp
+@@ -122,19 +122,32 @@
+     u32 bpp = (state.colorSize == 3) ? 4 : (state.colorSize == 2 ? 2 : 1);
+     bool validZ = state.zSourcePrim || hasZ;
+     bool opaqueWrite = (state.alphaCompare == 0) && !state.cvgXAlpha && !state.forceBlend;
+     bool doEarlyZ = (!fillOrCopy) && validZ && state.zCompare && state.colorWidth <= 640;
+-    bool clearingZ = fillOrCopy && state.colorWidth <= 640 &&
++    bool targetingZ = state.colorWidth <= 640 &&
+                      (state.colorAddr == state.zAddr ||
+                       (lastZAddr != 0 && state.colorAddr == lastZAddr) ||
+                       (shadowZAddr != 0 && state.colorAddr == shadowZAddr));
++    bool clearingZ = fillOrCopy && targetingZ;
++    u32 zWatchRows = std::clamp<u32>((u32)((state.scissorYHi + 3) >> 2), 1u, 480u);
+     if(!fillOrCopy && (state.zCompare || state.zUpdate) && state.zAddr != 0) {
+       if(shadowZAddr != 0 && shadowZAddr != state.zAddr) {
+         std::fill(shadowZ.begin(), shadowZ.end(), 0x7fffu);
+       }
+       shadowZAddr = state.zAddr;
++      u32 zWatchSpan = std::min<u32>(state.colorWidth, 640u) * zWatchRows * 2u;
++      rdram.footprint.zWatchLo = shadowZAddr;
++      rdram.footprint.zWatchHi = shadowZAddr + zWatchSpan;
++    }
++    // Invalidate shadowZ to conservative far-Z (0x7fff) if CPU/DMA wrote into
++    // the active Z-buffer range (never read potentially stale host RDRAM).
++    if(unlikely(rdram.footprint.zWrittenExternally) && shadowZAddr != 0) {
++      rdram.footprint.zWrittenExternally = false;
++      std::fill(shadowZ.begin(), shadowZ.end(), 0x7fffu);
+     }
+     u16 rawFill = (u16)((state.fillColor >> 16) & 0xffffu);
+-    u16 zClearVal = (rawFill >= 0xfffcu) ? 0x7fffu : (u16)(rawFill >> 1);
++    bool uniformFill16 = (state.cycleType == 3) && (rawFill == (u16)(state.fillColor & 0xffffu));
++    u16 zClearVal = uniformFill16 ? ((rawFill >= 0xfffcu) ? 0x7fffu : (u16)(rawFill >> 1)) : 0x7fffu;
++    state.pipeDirty = true;
+ 
+     for(s32 y = minY; y <= maxY; y++) {
+       if(state.interlace && ((y & 1) != (state.keepOdd ? 1 : 0))) continue;
+@@ -169,15 +182,24 @@
+         if(clearingZ && (u32)y < 480) {
+           shadowZAddr = state.colorAddr;
++          u32 zWatchSpan = std::min<u32>(state.colorWidth, 640u) * zWatchRows * 2u;
++          rdram.footprint.zWatchLo = shadowZAddr;
++          rdram.footprint.zWatchHi = shadowZAddr + zWatchSpan;
+           u16* zRowPtr = shadowZ.data() + (u32)y * state.colorWidth;
+           for(s32 x = startX; x <= endX; x++) zRowPtr[x] = zClearVal;
+         }
+         u32 pxPerCycle = (bpp == 4) ? 2 : 4;
+         u64 sc = 2 + (px + pxPerCycle - 1) / pxPerCycle;
+         fillCycles += sc;
+         fillCopyCycles += sc;
+         cycles += sc;
+         markRdram(cAddr, cBytes, RBusDevice::DP_DRAW, true);
+       } else {
++        // Clearing/writing the Z-buffer in 1-cycle or 2-cycle mode must never
++        // leave stale near-Z values in shadowZ.
++        if(targetingZ && (u32)y < 480) {
++          u16* zRowPtr = shadowZ.data() + (u32)y * state.colorWidth;
++          for(s32 x = startX; x <= endX; x++) zRowPtr[x] = 0x7fffu;
++        }
+         u32 passed = px;
+         if(doEarlyZ && (u32)y < 480) {
+           passed = 0;
+@@ -286,6 +307,9 @@
+     u64 sc = (code == 0x29) ? 50 : (code == 0x27 ? 24 : 16);
+     syncCycles += sc;
+     cycles += sc;
++    if(code == 0x27 || code == 0x29) {
++      state.pipeDirty = false;
++    }
+   } break;
+ 
+   case 0x2d: {
+@@ -303,25 +327,42 @@
+   } break;
+ 
+   case 0x2f: {
++    u64 otherKey = ((u64)words[0] << 32) | words[1];
++    if(state.pipeDirty && otherKey != state.lastOtherModes) {
++      missingSyncHazards++;
++    }
++    state.lastOtherModes = otherKey;
+     state.cycleType    = (words[0] >> 20) & 3;
+     state.forceBlend   = (words[1] & (1u << 14)) != 0;
+     state.cvgXAlpha    = (words[1] & (1u << 12)) != 0;
+     state.zMode        = (words[1] >> 10) & 3;
++    state.cvgDst       = (words[1] >> 8) & 3;
++    state.clrOnCvg     = (words[1] & (1u << 7)) != 0;
+     state.imageRead    = (words[1] & (1u << 6)) != 0;
+     state.zUpdate      = (words[1] & (1u << 5)) != 0;
+     state.zCompare     = (words[1] & (1u << 4)) != 0;
++    state.aaEn         = (words[1] & (1u << 3)) != 0;
+     state.zSourcePrim  = (words[1] & (1u << 2)) != 0;
+     state.alphaCompare = words[1] & 3u;
+     {
+       bool activeMem = false;
+       if(state.cycleType == 0) {
+         u32 m1a = (words[1] >> 30) & 3u, m2a = (words[1] >> 22) & 3u, m2b = (words[1] >> 18) & 3u;
+         activeMem = (m1a == 1u || m2a == 1u || m2b == 1u);
+       } else if(state.cycleType == 1) {
+-        u32 m1a = (words[1] >> 28) & 3u, m2a = (words[1] >> 20) & 3u, m2b = (words[1] >> 16) & 3u;
+-        activeMem = (m1a == 1u || m2a == 1u || m2b == 1u);
++        u32 c1_m1a = (words[1] >> 30) & 3u, c1_m2a = (words[1] >> 22) & 3u, c1_m2b = (words[1] >> 18) & 3u;
++        u32 c2_m1a = (words[1] >> 28) & 3u, c2_m2a = (words[1] >> 20) & 3u, c2_m2b = (words[1] >> 16) & 3u;
++        activeMem = (c1_m1a == 1u || c1_m2a == 1u || c1_m2b == 1u
++                  || c2_m1a == 1u || c2_m2a == 1u || c2_m2b == 1u);
+       }
+-      state.imrdUb = (state.cycleType <= 1) && !state.imageRead && (state.forceBlend || state.cvgXAlpha) && activeMem;
++      bool cvgWrapUb = state.aaEn && (state.cvgDst == 1u);
++      bool cvgSaveUb = (state.cvgDst == 3u);
++      state.imrdUb = (state.cycleType <= 1) && !state.imageRead && (
++        ((state.forceBlend || state.cvgXAlpha) && activeMem)
++        || state.clrOnCvg
++        || cvgWrapUb
++        || cvgSaveUb
++      );
+     }
+   } break;
+ 
+@@ -385,8 +425,19 @@
+   } break;
+ 
+   case 0x37: {
++    if(state.pipeDirty && words[1] != state.fillColor) {
++      missingSyncHazards++;
++    }
+     state.fillColor = words[1];
+   } break;
++
++  case 0x3c: {
++    u64 combKey = ((u64)words[0] << 32) | words[1];
++    if(state.pipeDirty && combKey != state.lastCombine) {
++      missingSyncHazards++;
++    }
++    state.lastCombine = combKey;
++  } break;
+ 
+   case 0x3d: {
+     state.texSize   = (words[0] >> 19) & 3;
+@@ -395,13 +455,21 @@
+   } break;
+ 
+   case 0x3e: {
+-    state.zAddr     = words[1] & 0x00ff'ffffu;
++    u32 newZ = words[1] & 0x00ff'ffffu;
++    if(state.pipeDirty && newZ != state.zAddr) {
++      missingSyncHazards++;
++    }
++    state.zAddr     = newZ;
+     lastZAddr       = state.zAddr;
+   } break;
+ 
+   case 0x3f: {
++    u32 newC = words[1] & 0x00ff'ffffu;
++    if(state.pipeDirty && newC != state.colorAddr) {
++      missingSyncHazards++;
++    }
+     state.colorSize  = (words[0] >> 19) & 3;
+     state.colorWidth = (words[0] & 0x3ff) + 1;
+-    state.colorAddr  = words[1] & 0x00ff'ffffu;
++    state.colorAddr  = newC;
+     if(state.colorAddr != state.zAddr) lastColorAddr = state.colorAddr;
+   } break;
+diff --git i/ares/n64/rdp/rdp.hpp w/ares/n64/rdp/rdp.hpp
+--- i/ares/n64/rdp/rdp.hpp
++++ w/ares/n64/rdp/rdp.hpp
+@@ -370,6 +370,7 @@
+     u64 rectangles = 0;      // Fill/Texture rectangle primitives (0x24, 0x25, 0x36)
+     u64 pixels = 0;          // Scissor-clipped covered pixels across all spans
+     u64 imrdUbPixels = 0;    // Pixels rasterized with IM_RD=0 while FORCE_BL/CVG_X_ALPHA blender reads CLR_MEM/A_MEM
++    u64 missingSyncHazards = 0; // RDP state mutations after rasterization without an intervening SyncPipe/SyncFull
+     u64 zRejectedPixels = 0; // Pixels rejected by hardware Z-compare (skips color/Z writes)
+     u64 rdramPageMisses = 0; // 2 KB RDRAM row misses across the four 1 MB banks
+     u64 tmemLoads = 0;       // LoadBlock + LoadTile + LoadTLUT count
+@@ -395,13 +396,19 @@
+       u32 cycleType = 0;
+       u32 zMode = 0;
+       u32 alphaCompare = 0;
++      u32 cvgDst = 0;
+       bool imageRead = false;
+       bool zCompare = false;
+       bool zUpdate = false;
+       bool zSourcePrim = false;
++      bool aaEn = false;
++      bool clrOnCvg = false;
+       bool cvgXAlpha = false;
+       bool forceBlend = false;
+       bool imrdUb = false;
+       bool interlace = false;
+       bool keepOdd = false;
++      bool pipeDirty = false;
++      u64 lastCombine = 0;
++      u64 lastOtherModes = 0;
+     } state;
+diff --git i/ares/n64/rdram/rdram.hpp w/ares/n64/rdram/rdram.hpp
+--- i/ares/n64/rdram/rdram.hpp
++++ w/ares/n64/rdram/rdram.hpp
+@@ -96,7 +96,7 @@
+       if(unlikely(system.homebrewMode)) {
+         self.debugger.writeWord(address, Size, value, device);
+         self.profile.metrics[(u32)device].writes += Size;
+-        self.footprint.mark(address, Size);
++        self.footprint.markWrite(address, Size);
+       }
+       Memory::Writable::write<Size>(address, value);
+       self.hidden.update<Size>(address, value);
+@@ -117,7 +117,7 @@
+       if(unlikely(system.homebrewMode)) {
+         self.debugger.writeWord(address, Size, value, RBusDevice::VR4300_UNCACHED);
+         self.profile.metrics[(u32)RBusDevice::VR4300_UNCACHED].writes += Size;
+-        self.footprint.mark(address, Size);
++        self.footprint.markWrite(address, Size);
+       }
+       Memory::Writable::write<Size>(address, value);
+       self.hidden.ebusScatter<Size>(address, value);
+@@ -137,7 +137,7 @@
+       }
+       if(unlikely(system.homebrewMode)) {
+         self.profile.metrics[(u32)device].writes += Size;
+-        self.footprint.mark(address, Size);
++        self.footprint.markWrite(address, Size);
+       }
+       Memory::Writable::write<Word>(address | 0x00, value[0]);
+       Memory::Writable::write<Word>(address | 0x04, value[1]);
+@@ -269,6 +269,9 @@
+     u32 resetPC = 0;
+     bool armed = false;
+     u64 oobAccesses = 0;
++    u32 zWatchLo = 0;
++    u32 zWatchHi = 0;
++    bool zWrittenExternally = false;
+ 
+     auto reset() -> void {
+       std::fill(bits.begin(), bits.end(), 0);
+@@ -284,6 +287,13 @@
+       for(u32 line = first; line <= last && line < bits.size() * 8; line++) {
+         bits[line >> 3] |= 1 << (line & 7);
+       }
++    }
++
++    auto markWrite(u32 address, u32 size) -> void {
++      mark(address, size);
++      if(unlikely(zWatchHi > zWatchLo && size > 0 && address < zWatchHi && address + size > zWatchLo)) {
++        zWrittenExternally = true;
++      }
+     }
+ 
+     auto lines() const -> u64 {
+diff --git i/ares/n64/rsp/dma.cpp w/ares/n64/rsp/dma.cpp
+--- i/ares/n64/rsp/dma.cpp
++++ w/ares/n64/rsp/dma.cpp
+@@ -55,6 +55,9 @@
+         u32 dataHi = dmem.read<Word>(dma.current.pbusAddress + 4);
+         rdram.ram.write<Word>(dma.current.dramAddress + 0, dataLo, RBusDevice::SP_DMA);
+         rdram.ram.write<Word>(dma.current.dramAddress + 4, dataHi, RBusDevice::SP_DMA);
++        if(unlikely(system.homebrewMode) && profile.activeTaskType == 2) {
++          profile.audDmaWrites += 8;
++        }
+       }
+       dma.current.dramAddress += 8;
+       dma.current.pbusAddress += 8;
+diff --git i/ares/n64/rsp/rsp.hpp w/ares/n64/rsp/rsp.hpp
+--- i/ares/n64/rsp/rsp.hpp
++++ w/ares/n64/rsp/rsp.hpp
+@@ -323,6 +323,7 @@
+     s64 audCycles;               //mario-eval: non-halted RSP clocks during M_AUDTASK (type 2)
+     u32 activeTaskType;          //mario-eval: OSTask.t.type latched from DMEM 0x0fc0 on unhalt
+     u64 dcacheCoherenceErrors;   //mario-eval: RSP reads of DMEM bytes DMA'd from dirty CPU D-cache lines
++    u64 audDmaWrites;            //mario-eval: RDRAM bytes written by SP DMA during M_AUDTASK (type 2)
+   } profile;
+ 
+   //ipu.cpp
+diff --git i/ares/n64/vulkan/vulkan.cpp w/ares/n64/vulkan/vulkan.cpp
+--- i/ares/n64/vulkan/vulkan.cpp
++++ w/ares/n64/vulkan/vulkan.cpp
+@@ -102,6 +102,16 @@
+   if(queueSize + length >= 0x8000) return true;
+ 
+   if(!command.source) {
++    if(unlikely(system.homebrewMode) && !rdram.footprint.armed && end > current) {
++      u32 firstLine = current & ~15u;
++      u32 lastLine = (end - 1u) & ~15u;
++      for(u32 la = firstLine; la <= lastLine; la += 16) {
++        auto& line = cpu.dcache.line(la);
++        if(line.hit(la) && line.dirty) {
++          rdp.profile.dcacheCoherenceErrors++;
++        }
++      }
++    }
+     do {
+       buffer[queueSize * 2 + 0] = rdram.ram.read<Word>(current, RBusDevice::DP_DMA); current += 4;
+       buffer[queueSize * 2 + 1] = rdram.ram.read<Word>(current, RBusDevice::DP_DMA); current += 4;

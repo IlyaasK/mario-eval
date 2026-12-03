@@ -1,0 +1,17 @@
+{
+  "_comment": "USD per 1,000,000 tokens (input, cache_read, output). Models served on free NVIDIA NIM developer tier also list optional estimated API-equivalent rates under api_equiv.",
+  "models": {
+    "gpt-6.2-sol":        {"input": 2.50, "cache_read": 0.25, "output": 10.00, "tier": "paid"},
+    "gpt-5.4":            {"input": 2.50, "cache_read": 0.25, "output": 10.00, "tier": "paid"},
+    "claude-opus-4.6":    {"input": 15.00, "cache_read": 1.50, "output": 75.00, "tier": "paid"},
+    "claude-sonnet-4.6":  {"input": 3.00, "cache_read": 0.30, "output": 15.00, "tier": "paid"},
+    "gemini-3.5-pro":     {"input": 2.50, "cache_read": 0.25, "output": 15.00, "tier": "paid"},
+    "kimi-k3.1-pro":      {"input": 0.60, "cache_read": 0.15, "output": 2.50, "tier": "nim_free"},
+    "hy4-flash":          {"input": 0.30, "cache_read": 0.05, "output": 1.20, "tier": "paid"},
+    "inkling-2-mini":     {"input": 0.25, "cache_read": 0.05, "output": 1.00, "tier": "free"},
+    "step-5-preview":     {"input": 0.50, "cache_read": 0.10, "output": 2.00, "tier": "nim_free"},
+    "nemotron-3.5-super": {"input": 0.30, "cache_read": 0.06, "output": 1.20, "tier": "nim_free"},
+    "nemotron-3-ultra":   {"input": 0.60, "cache_read": 0.12, "output": 2.40, "tier": "nim_free"},
+    "mistral-large-4":    {"input": 2.00, "cache_read": 0.40, "output": 6.00, "tier": "nim_free"}
+  }
+}

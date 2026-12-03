@@ -50,6 +50,11 @@ struct Options {
   u64 playFields = 0;
   u32 isvRanges = 0;
   u32 isvLo[4] = {}, isvHi[4] = {};
+  bool hasObsVaddr = false;
+  u32 obsVaddr = 0;
+  bool hasAuRange = false;
+  u32 auLo = 0, auHi = 0;
+  bool metricsOnly = false;
 };
 
 auto parsePad(const std::string& line) -> Pad {
@@ -243,17 +248,34 @@ struct Runner : ares::Platform {
        >> std::dec >> fbW >> fbH >> fbBpp >> std::hex >> auP >> std::dec >> auLen;
     if(!in) return fail("malformed @mev line: " + text);
     if(n != frame) return fail("frame counter " + std::to_string(n) + " != expected " + std::to_string(frame));
+    if(frame == 0 && N64::rdram.footprint.armed) {
+      N64::rdram.footprint.armed = false;
+      return fail("boot entry resetPC was bypassed (footprint remained armed at frame 0)");
+    }
+    if(opt.hasObsVaddr && obsV != opt.obsVaddr) {
+      std::ostringstream msg;
+      msg << "unexpected @mev obs_vaddr 0x" << std::hex << obsV << " != expected 0x" << opt.obsVaddr;
+      return fail(msg.str());
+    }
+    if(opt.hasAuRange && ((u64)auP < (u64)opt.auLo || (u64)auP + (u64)auLen > (u64)opt.auHi)) {
+      std::ostringstream msg;
+      msg << "unexpected @mev audio buffer 0x" << std::hex << auP << "+0x" << auLen
+          << " outside [0x" << opt.auLo << ",0x" << opt.auHi << ")";
+      return fail(msg.str());
+    }
     if(obsLen > 16384) return fail("observation record too large");
     if(fbBpp != 16 && fbBpp != 32) return fail("unsupported framebuffer depth");
     if(fbW == 0 || fbH == 0 || fbW > 640 || fbH > 480) return fail("bad framebuffer size");
     if(auLen > 64 * 1024) return fail("audio buffer too large");
 
     auto o = readCpu(obsV, obsLen);
-    auto fb = readRdram(fbP, fbW * fbH * fbBpp / 8);
-    auto au = readRdram(auP, auLen);
     obs.write((const char*)o.data(), o.size());
-    framebuffers.write((const char*)fb.data(), fb.size());
-    audio.write((const char*)au.data(), au.size());
+    if(!opt.metricsOnly) {
+      auto fb = readRdram(fbP, fbW * fbH * fbBpp / 8);
+      auto au = readRdram(auP, auLen);
+      framebuffers.write((const char*)fb.data(), fb.size());
+      audio.write((const char*)au.data(), au.size());
+    }
 
     auto& cp = N64::cpu.profile;
     auto& rp = N64::rsp.profile;
@@ -270,8 +292,10 @@ struct Runner : ares::Platform {
       << ",\"cache_uncached_ops\":" << cp.cacheUncachedOps
       << ",\"cache_cde_unaligned_ops\":" << cp.cacheCdeUnalignedOps
       << ",\"cache_kseg1_dirty_synonyms\":" << cp.cacheKseg1DirtySynonyms
+      << ",\"pi_direct_cpu_reads\":" << cp.piDirectCpuReads
       << ",\"rsp_cycles\":" << rp.cycles << ",\"rsp_halted_cycles\":" << rp.haltedCycles
       << ",\"rsp_gfx_cycles\":" << rp.gfxCycles << ",\"rsp_aud_cycles\":" << rp.audCycles
+      << ",\"sp_aud_dma_writes\":" << rp.audDmaWrites
       << ",\"sp_dmem_coherence_errors\":" << rp.dcacheCoherenceErrors
       << ",\"rdram_dma_coherence_errors\":" << dp.dcacheCoherenceErrors
       << ",\"dcache_coherence_errors\":" << (rp.dcacheCoherenceErrors + dp.dcacheCoherenceErrors)
@@ -294,6 +318,7 @@ struct Runner : ares::Platform {
       << ",\"rdp_rectangles\":" << dp.rectangles
       << ",\"rdp_pixels\":" << dp.pixels
       << ",\"rdp_imrd_ub_pixels\":" << dp.imrdUbPixels
+      << ",\"rdp_missing_sync_hazards\":" << dp.missingSyncHazards
       << ",\"rdp_z_rejected_pixels\":" << dp.zRejectedPixels
       << ",\"rdp_tmem_loads\":" << dp.tmemLoads
       << ",\"rdp_tmem_bytes\":" << dp.tmemBytes
@@ -335,10 +360,13 @@ struct Runner : ares::Platform {
       << ",\"cache_uncached_ops\":" << N64::cpu.profile.cacheUncachedOps
       << ",\"cache_cde_unaligned_ops\":" << N64::cpu.profile.cacheCdeUnalignedOps
       << ",\"cache_kseg1_dirty_synonyms\":" << N64::cpu.profile.cacheKseg1DirtySynonyms
+      << ",\"pi_direct_cpu_reads\":" << N64::cpu.profile.piDirectCpuReads
+      << ",\"sp_aud_dma_writes\":" << N64::rsp.profile.audDmaWrites
       << ",\"sp_dmem_coherence_errors\":" << N64::rsp.profile.dcacheCoherenceErrors
       << ",\"rdram_dma_coherence_errors\":" << N64::rdp.profile.dcacheCoherenceErrors
       << ",\"dcache_coherence_errors\":" << (N64::rsp.profile.dcacheCoherenceErrors + N64::rdp.profile.dcacheCoherenceErrors)
       << ",\"rdp_imrd_ub_pixels\":" << N64::rdp.profile.imrdUbPixels
+      << ",\"rdp_missing_sync_hazards\":" << N64::rdp.profile.missingSyncHazards
       << ",\"isv_unauthorized_writes\":" << isvUnauthorizedWrites
       << ",\"cpu_fault_exceptions\":" << N64::cpu.profile.faultExceptions
       << ",\"cpu_trap_exceptions\":" << N64::cpu.profile.trapExceptions;
@@ -401,6 +429,22 @@ auto nall::main(Arguments arguments) -> void {
       opt.isvRanges++;
     }
   }
+  if(arguments.take("--obs-vaddr", value)) {
+    opt.obsVaddr = (u32)std::stoul(std::string(value), nullptr, 16);
+    opt.hasObsVaddr = true;
+  }
+  if(arguments.take("--au-range", value)) {
+    auto text = std::string(value);
+    auto colon = text.find(':');
+    if(colon == std::string::npos) { fprintf(stderr, "bad --au-range %s\n", text.c_str()); exit(2); }
+    opt.auLo = (u32)std::stoul(text.substr(0, colon), nullptr, 16);
+    opt.auHi = (u32)std::stoul(text.substr(colon + 1), nullptr, 16);
+    if(opt.auHi <= opt.auLo) { fprintf(stderr, "bad --au-range %s\n", text.c_str()); exit(2); }
+    opt.hasAuRange = true;
+  }
+  if(arguments.take("--metrics-only")) {
+    opt.metricsOnly = true;
+  }
   if(arguments.size() > 0) {
     std::string extra(arguments[0]);
     fprintf(stderr, "unrecognized argument: %s\n", extra.c_str());
@@ -443,6 +487,7 @@ auto nall::main(Arguments arguments) -> void {
   runner.gamePak = mia::Medium::create("Nintendo 64");
   if(runner.gamePak->load(opt.rom.c_str()) != successful) { fprintf(stderr, "rom load failed\n"); exit(3); }
 
+  N64::rdp.profile.metricsOnly = opt.metricsOnly;
   N64::option("Enable GPU acceleration", true);
   N64::option("Quality", "SD");
   N64::option("Supersampling", false);
@@ -475,6 +520,12 @@ auto nall::main(Arguments arguments) -> void {
     runner.root->run();
     fields++;
     if(runner.failed) { status = "protocol_error"; break; }
+    if(opt.playFields && fields >= 120 && N64::rdram.footprint.armed) {
+      N64::rdram.footprint.armed = false;
+      status = "protocol_error";
+      runner.fail("boot entry resetPC was bypassed (footprint remained armed in PLAY=1)");
+      break;
+    }
     if(!opt.playFields && runner.frame == 0 && fields >= bootHangFields) {
       status = "timeout";
       runner.fail("boot hang: 0 frames in " + std::to_string(fields) + " VI fields");

@@ -1,0 +1,68 @@
+diff --git i/ares/n64/rdp/rdp.hpp w/ares/n64/rdp/rdp.hpp
+--- i/ares/n64/rdp/rdp.hpp
++++ w/ares/n64/rdp/rdp.hpp
+@@ -382,6 +382,7 @@
+     u32 shadowZAddr = 0;     // RDRAM address currently represented by shadowZ
+     u32 openRow[4] = {~0u, ~0u, ~0u, ~0u};
+     std::vector<u16> shadowZ = std::vector<u16>(640 * 480, 0x7fffu);
++    bool metricsOnly = false; // mario-eval: skip Vulkan pixel rasterizer (exact analytical metrics only)
+ 
+     struct State {
+       u32 colorSize = 2;
+diff --git i/ares/n64/vulkan/vulkan.cpp w/ares/n64/vulkan/vulkan.cpp
+--- i/ares/n64/vulkan/vulkan.cpp
++++ w/ares/n64/vulkan/vulkan.cpp
+@@ -50,5 +50,11 @@
+ auto Vulkan::load(Node::Object) -> bool {
+   if (vulkan.enable) {
++    if (rdp.profile.metricsOnly) {
++      delete implementation;
++      implementation = nullptr;
++      rdram.hidden.data = nullptr;
++      return true;
++    }
+     Util::set_thread_logging_interface(&loggingInterface);
+     delete implementation;
+     implementation = new Vulkan::Implementation(rdram.ram.data, rdram.ram.size);
+@@ -81,6 +86,6 @@
+ 
+ auto Vulkan::render() -> bool {
+-  if(!implementation) return false;
++  if(!implementation && !rdp.profile.metricsOnly) return false;
+ 
+   static constexpr u32 commandLength[64] = {
+     1, 1, 1, 1, 1, 1, 1, 1, 4, 6,12,14,12,14,20,22,
+@@ -98,9 +103,13 @@
+   u32 length = (end - current) / 8;
+   if(current >= end) return true;
+ 
+-  u32* buffer = implementation->buffer;
+-  u32& queueSize = implementation->queueSize;
+-  u32& queueOffset = implementation->queueOffset;
++  static u32 metricsBuf[0x10000] = {};
++  static u32 metricsQSize = 0;
++  static u32 metricsQOff = 0;
++  const bool metricsOnly = rdp.profile.metricsOnly;
++  u32* buffer = metricsOnly ? metricsBuf : implementation->buffer;
++  u32& queueSize = metricsOnly ? metricsQSize : implementation->queueSize;
++  u32& queueOffset = metricsOnly ? metricsQOff : implementation->queueOffset;
+   if(queueSize + length >= 0x8000) return true;
+ 
+   if(!command.source) {
+@@ -143,12 +152,14 @@
+       rdp.profile.command(buffer + queueOffset * 2, length);
+     }
+ 
+-    if(code >= 8) {
++    if(!metricsOnly && code >= 8) {
+       implementation->processor->enqueue_command(length * 2, buffer + queueOffset * 2);
+     }
+ 
+     if(::RDP::Op(code) == ::RDP::Op::SyncFull) {
+-      implementation->processor->wait_for_timeline(implementation->processor->signal_timeline());
++      if(!metricsOnly) {
++        implementation->processor->wait_for_timeline(implementation->processor->signal_timeline());
++      }
+       rdp.syncFull();
+     }
+ 

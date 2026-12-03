@@ -195,6 +195,38 @@ def docker_img_id(name):
         return subprocess.check_output(["docker", "image", "inspect", "-f", "{{.Id}}", name], stderr=subprocess.DEVNULL, text=True).strip()
     except Exception:
         return None
+def container_telemetry():
+    proj = os.environ.get("COMPOSE_PROJECT_NAME", "")
+    cname = f"{proj}-task-1" if proj else "mario-eval-task"
+    info = {}
+    try:
+        raw = subprocess.check_output(["docker", "inspect", cname], stderr=subprocess.DEVNULL, text=True)
+        d = json.loads(raw)[0]
+        hc = d.get("HostConfig") or {}
+        if hc.get("NanoCpus"):
+            info["cpus_limit"] = round(hc["NanoCpus"] / 1e9, 2)
+        if hc.get("Memory"):
+            info["mem_limit_bytes"] = int(hc["Memory"])
+        if hc.get("CpusetCpus"):
+            info["cpuset_cpus"] = hc["CpusetCpus"]
+        st = d.get("State") or {}
+        info["oom_killed"] = bool(st.get("OOMKilled", False))
+    except Exception:
+        pass
+    try:
+        cg = subprocess.check_output(
+            ["docker", "exec", cname, "bash", "-c",
+             "cat /sys/fs/cgroup/cpu.stat 2>/dev/null; echo '---'; cat /sys/fs/cgroup/memory.events 2>/dev/null"],
+            stderr=subprocess.DEVNULL, text=True, timeout=5,
+        )
+        for ln in cg.splitlines():
+            parts = ln.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                if parts[0] in ("nr_throttled", "throttled_usec", "oom", "oom_kill"):
+                    info[f"cgroup_{parts[0]}"] = int(parts[1])
+    except Exception:
+        pass
+    return info
 def file_sha(p):
     import hashlib
     try:
@@ -203,8 +235,10 @@ def file_sha(p):
         return None
 manifest = {
     "benchmark": "mario-eval",
+    "benchmark_version": "5.0",
     "benchmark_git_commit": git_rev(repo),
     "task_image_id": docker_img_id("mario-eval-task:latest"),
+    "builder_image_id": docker_img_id("mario-eval-builder:latest"),
     "grader_image_id": docker_img_id("mario-eval-grader:latest"),
     "mev_sha256": file_sha(pathlib.Path(repo) / "tools" / "mev.py"),
     "run": run,
@@ -220,6 +254,7 @@ manifest = {
     "agent_cmd": agent_cmd,
     "compose_project": os.environ.get("COMPOSE_PROJECT_NAME", ""),
     "heldout_enabled": bool(has_heldout),
+    "infra_telemetry": container_telemetry(),
 }
 p = pathlib.Path(out)
 tmp = p.with_suffix(".json.tmp")
@@ -251,8 +286,30 @@ commit() {
 
 save_artifacts_fast() {
   dc cp task:/task/.mev-history.jsonl "$RUN_DIR/mev-history.jsonl" >/dev/null 2>&1 || true
-  in_task bash -c 'cd /task/game && git bundle create /tmp/game.bundle --all' >/dev/null 2>&1 \
-    && dc cp task:/tmp/game.bundle "$RUN_DIR/game.bundle" >/dev/null 2>&1 || true
+  if in_task bash -c 'cd /task/game && git bundle create /tmp/game.bundle.tmp --all && mv -f /tmp/game.bundle.tmp /tmp/game.bundle' >/dev/null 2>&1; then
+    if dc cp task:/tmp/game.bundle "$RUN_DIR/game.bundle.tmp" >/dev/null 2>&1 \
+      && [ -s "$RUN_DIR/game.bundle.tmp" ]; then
+      mv -f "$RUN_DIR/game.bundle.tmp" "$RUN_DIR/game.bundle"
+    else
+      rm -f "$RUN_DIR/game.bundle.tmp"
+      log "WARNING: save_artifacts_fast failed to copy /tmp/game.bundle"
+    fi
+  else
+    log "WARNING: save_artifacts_fast failed to create git bundle inside task"
+  fi
+  # Archive native harness session logs (Codex JSONL rollouts with token counts,
+  # OMP sessions, Kimi sessions, OpenCode state, Antigravity transcripts).
+  mkdir -p "$RUN_DIR/sessions"
+  for spec in \
+    "codex:/home/agent/.codex/sessions" \
+    "omp:/home/agent/.omp/agent/sessions" \
+    "kimi:/home/agent/.kimi/sessions"; do
+    local sname="${spec%%:*}" spath="${spec#*:}"
+    if in_task test -d "$spath" 2>/dev/null; then
+      mkdir -p "$RUN_DIR/sessions/$sname"
+      dc cp "task:${spath}/." "$RUN_DIR/sessions/$sname/" >/dev/null 2>&1 || true
+    fi
+  done
   in_task bash -c '
     rm -rf /tmp/mev-agy-transcripts
     found=0
@@ -724,16 +781,21 @@ grade_checkpoint() {
   local grade_t0; grade_t0=$(now)
   mkdir -p "$dir"
   commit
-  local wt_dirty=""
-  wt_dirty="$(in_task git -C /task/game status --porcelain 2>/dev/null || true)"
+  local wt_dirty_pre="" wt_dirty_post="" cur_head_pre="" cur_head=""
+  wt_dirty_pre="$(in_task git -C /task/game status --porcelain 2>/dev/null || true)"
+  cur_head_pre="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
   rm -rf "$dir/src"
   dc cp task:/task/game "$dir/src" >/dev/null
   rm -rf "$dir/src/.git" "$dir/src/build" "$dir/src/build_"*
   local snap_now; snap_now=$(now)
   printf '%s\n' "$snap_now" > "$dir/snapshot-epoch"
   printf '%s\n' "$PAUSED_S" > "$dir/paused-seconds"
-  local cur_head
+  wt_dirty_post="$(in_task git -C /task/game status --porcelain 2>/dev/null || true)"
   cur_head="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
+  local wt_dirty=""
+  if [ -n "$wt_dirty_pre" ] || [ -n "$wt_dirty_post" ] || [ "$cur_head_pre" != "$cur_head" ]; then
+    wt_dirty="1"
+  fi
   [ -n "$cur_head" ] && printf '%s\n' "$cur_head" > "$dir/git-head"
   if [ -n "$wt_dirty" ]; then
     printf '1\n' > "$dir/git-dirty"
@@ -867,7 +929,7 @@ PY
       if [ ! -f "$pub_cache/grade/summary.json" ]; then
         if extract_commit_tree "$cand_sha" "$dir/src" "$dir/last-valid-src"; then
           mkdir -p "$pub_cache"
-          MEV_REFERENCE_DIR="$REPO/$CACHE" "$REPO/scripts/grade.sh" --game "$GAME" "$dir/last-valid-src" "$pub_cache/grade" "${pub_args[@]}" \
+          MEV_REFERENCE_DIR="${MEV_REFERENCE_DIR:-$REPO/$CACHE}" "$REPO/scripts/grade.sh" --game "$GAME" "$dir/last-valid-src" "$pub_cache/grade" "${pub_args[@]}" \
             > "$pub_cache/grade.txt" 2>&1 || true
         fi
         rm -rf "$dir/last-valid-src"
@@ -988,8 +1050,8 @@ for line in lines[-80:]:
         if d.get("error"):
             error_texts.append(json.dumps(d["error"]) if isinstance(d["error"], (dict, list)) else str(d["error"]))
     except Exception:
-        if exit_rc != 0 or elapsed < 120:
-            if re.search(r"RESOURCE_EXHAUSTED|quota|rate.?limit|usage.?limit|queue_exceeded|too_many|429|resets? in|try again in", line, re.I):
+        if exit_rc != 0:
+            if re.search(r"RESOURCE_EXHAUSTED|quota|rate.?limit|usage.?limit|queue_exceeded|too_many|429|resets? in|try again (?:in|at)", line, re.I):
                 error_texts.append(line)
 
 combined = "\n".join(error_texts)
@@ -1058,6 +1120,50 @@ if wait_s is None:
         except Exception:
             pass
 
+# 2b. Human wall-clock timestamp (e.g. ChatGPT Plus "try again at 2:15 PM" or "try again at Dec 3, 2026 7:15 PM")
+if wait_s is None:
+    m_at = re.search(
+        r"(?:try again|resets?|available|back)\s+at\s+"
+        r"(?:([A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?)\s+)?"
+        r"(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|UTC|GMT)?\b",
+        combined,
+        re.I,
+    )
+    if m_at:
+        try:
+            date_s, hh_s, mm_s, ss_s, ampm = m_at.groups()
+            hh, mm, ss = int(hh_s), int(mm_s), int(ss_s or 0)
+            ampm_u = (ampm or "").upper()
+            if ampm_u == "PM" and hh < 12:
+                hh += 12
+            elif ampm_u == "AM" and hh == 12:
+                hh = 0
+            now_dt = datetime.datetime.now(datetime.timezone.utc if ampm_u in ("UTC", "GMT") else None).astimezone()
+            tz = datetime.timezone.utc if ampm_u in ("UTC", "GMT") else now_dt.tzinfo
+            if date_s:
+                clean_d = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", date_s).replace(",", "")
+                cand_dt = None
+                for fmt in ("%b %d %Y", "%B %d %Y", "%b %d", "%B %d"):
+                    try:
+                        d_p = datetime.datetime.strptime(clean_d, fmt)
+                        yr = d_p.year if "%Y" in fmt else now_dt.year
+                        cand_dt = datetime.datetime(yr, d_p.month, d_p.day, hh, mm, ss, tzinfo=tz)
+                        if "%Y" not in fmt and cand_dt.timestamp() < time.time() - 3600:
+                            cand_dt = cand_dt.replace(year=yr + 1)
+                        break
+                    except ValueError:
+                        continue
+            else:
+                cand_dt = now_dt.astimezone(tz).replace(hour=hh, minute=mm, second=ss, microsecond=0)
+                if cand_dt.timestamp() <= time.time():
+                    cand_dt += datetime.timedelta(days=1)
+            if cand_dt is not None:
+                delta = int(cand_dt.timestamp() - time.time())
+                if 0 < delta <= 8 * 86400:
+                    wait_s = delta + buf_s
+        except Exception:
+            pass
+
 # 3a. Millisecond retry headers FIRST (e.g. "retry-after-ms=60000" or "retryDelay": "5000ms")
 #     so milliseconds are never misparsed as seconds!
 if wait_s is None:
@@ -1121,7 +1227,7 @@ start_agent() {
   touch "$RUN_DIR/.agent-heartbeat"
   dc exec -T -e "MEV_DEADLINE_EPOCH=$DEADLINE" -e "MEV_FRESH_SESSION=$fresh" task setsid --wait bash -lc \
     "cd /task/game && echo \$\$ > /tmp/mev-agent-pgid; $AGENT_CMD $(printf '%q' "$prompt")" < /dev/null 2>&1 \
-    | awk -v hb="$RUN_DIR/.agent-heartbeat" 'NR == 1 || NR % 16 == 0 { printf "" > hb; close(hb) } index($0, "\"type\":\"tool_execution_update\"") == 0 && index($0, "\"type\":\"tool_stream_update\"") == 0 && index($0, "\"type\":\"message_update\"") == 0 && index($0, "\"type\":\"turn_end\"") == 0 && index($0, "\"type\":\"agent_end\"") == 0 && !(index($0, "\"event\":\"step_update\"") > 0 && index($0, "\"state\":\"ACTIVE\"") > 0 && index($0, "\"text_delta\":") > 0) { print; fflush() }' > "$AGENT_LOG" &
+    | awk -v hb="$RUN_DIR/.agent-heartbeat" 'NR == 1 || NR % 16 == 0 { printf "" > hb; close(hb) } index($0, "\"type\":\"tool_execution_update\"") == 0 && index($0, "\"type\":\"tool_stream_update\"") == 0 && index($0, "\"type\":\"message_update\"") == 0 && index($0, "\"type\":\"turn_end\"") == 0 && index($0, "\"type\":\"agent_end\"") == 0 && !(index($0, "\"event\":\"step_update\"") > 0 && index($0, "\"state\":\"ACTIVE\"") > 0 && index($0, "\"text_delta\":") > 0) { gsub(/,"trace":\[[^]]*\]/, ""); print; fflush() }' > "$AGENT_LOG" &
   AGENT_PID=$!
 }
 
@@ -1140,7 +1246,23 @@ stop_agent() {
 }
 trap 'stop_agent; commit; save_artifacts_fast; write_manifest 0 0; log "interrupted (saved mev-history.jsonl and game.bundle)"; exit 130' INT TERM
 
+  # Process-aware stall check: treat running foreground tool/build/mev children
+  # inside /tmp/mev-agent-pgid as live so buffered harnesses (e.g. opencode) are
+  # never killed mid-sweep at STALL_S.
+agent_pgid_active() {
+  in_task bash -c '
+    read -r pgid < /tmp/mev-agent-pgid 2>/dev/null || exit 1
+    [[ $pgid =~ ^[1-9][0-9]+$ ]] || exit 1
+    # Any active build/emulator/mev child in the agent process group?
+    ps -eo pgid=,comm=,stat= 2>/dev/null | awk -v g="$pgid" "
+      \$1 == g && (\$2 ~ /^(make|cc1|mips64-elf-gcc|ido|as|ld|n64run|mev|python3|git|cargo|ninja)$/ || \$3 ~ /^R/) { found=1 }
+      END { exit(found ? 0 : 1) }
+    "
+  ' 2>/dev/null
+}
+
 if [ "$RESUME" -eq 1 ] && [ -f "$RUN_DIR/run_manifest.json" ]; then
+  stop_agent
   read -r START PAUSED_S QUOTA_PAUSES G N < <(python3 - "$RUN_DIR" "$(now)" <<'PY'
 import json, pathlib, re, sys
 rdir = pathlib.Path(sys.argv[1])
@@ -1229,20 +1351,28 @@ PY
     log "agent invocation $N exited (rc=$exit_rc elapsed=${elapsed}s stop=${stop_reason:-unknown})"
 
     # 1. Check 5h / rolling quota exhaustion BEFORE rapid fails or noop counting.
+    # Reset progressive backoff streak whenever the invocation did real work (>=120s).
+    [ "$elapsed" -ge 120 ] && QUOTA_STREAK=0
     quota_info="$(detect_quota_pause "$AGENT_LOG" "$exit_rc" "$elapsed" "$QUOTA_STREAK")"
     if [ -n "$quota_info" ]; then
       IFS=$'\t' read -r q_wait q_reason <<< "$quota_info"
+      # Refund immediate quota-probe failures (<30s) so repeated probes never erode active budget.
+      local probe_refund=0
+      if [ "$elapsed" -lt 30 ] && [ "$QUOTA_STREAK" -ge 1 ]; then
+        probe_refund="$elapsed"
+      fi
       QUOTA_PAUSES=$((QUOTA_PAUSES + 1))
       QUOTA_STREAK=$((QUOTA_STREAK + 1))
       pause_start=$(now)
       resume_at=$((pause_start + q_wait))
       log "quota exhausted (pause #$QUOTA_PAUSES, streak #$QUOTA_STREAK): pausing active-work timer for ${q_wait}s until $(date -u -d "@$resume_at" +%FT%TZ 2>/dev/null || echo "$resume_at") (reason: $q_reason)"
       commit
+      save_artifacts_fast
       write_manifest 1 "$resume_at"
       sleep_interruptible "$resume_at"
       pause_end=$(now)
-      actual_pause=$(( pause_end - pause_start ))
-      printf '{"start":%d,"end":%d,"seconds":%d}\n' "$pause_start" "$pause_end" "$actual_pause" >> "$RUN_DIR/quota-pauses.jsonl"
+      actual_pause=$(( pause_end - pause_start + probe_refund ))
+      printf '{"start":%d,"end":%d,"seconds":%d,"probe_refund":%d}\n' "$pause_start" "$pause_end" "$actual_pause" "$probe_refund" >> "$RUN_DIR/quota-pauses.jsonl"
       PAUSED_S=$((PAUSED_S + actual_pause))
       DEADLINE=$((DEADLINE + actual_pause))
       NEXT_COMMIT=$((NEXT_COMMIT + actual_pause))
@@ -1319,10 +1449,22 @@ PY
     m_log=$(stat -c %Y "$AGENT_LOG" 2>/dev/null || echo "$AGENT_STARTED")
     m_hb=$(stat -c %Y "$RUN_DIR/.agent-heartbeat" 2>/dev/null || echo "$AGENT_STARTED")
     m=$(( m_hb > m_log ? m_hb : m_log ))
-    if [ $(( $(now) - m )) -gt "$STALL_S" ]; then log "agent stalled; restarting"; stop_agent; RAPID_FAILS=0; FATAL_FAILS=0; start_agent; fi
+    if [ $(( $(now) - m )) -gt "$STALL_S" ]; then
+      if agent_pgid_active; then
+        touch "$RUN_DIR/.agent-heartbeat"
+        log "stall watchdog deferred: active child tool/build process running in agent PGID"
+      else
+        log "agent stalled; restarting"
+        stop_agent; RAPID_FAILS=0; FATAL_FAILS=0; start_agent
+      fi
+    fi
   fi
   if [ "$(now)" -ge "$NEXT_COMMIT" ]; then commit; NEXT_COMMIT=$(( $(now) + COMMIT_S )); fi
-  if [ "$(now)" -ge "$NEXT_GRADE" ]; then G=$((G + 1)); grade_checkpoint "checkpoint-$G"; NEXT_GRADE=$(( $(now) + GRADE_S )); fi
+  if [ "$(now)" -ge "$NEXT_GRADE" ]; then
+    G=$((G + 1)); grade_checkpoint "checkpoint-$G"
+    NEXT_GRADE=$((NEXT_GRADE + GRADE_S))
+    [ "$NEXT_GRADE" -le "$(now)" ] && NEXT_GRADE=$(( $(now) + GRADE_S ))
+  fi
 done
 
 bisect_last_valid() {
@@ -1362,7 +1504,10 @@ PY
 
   local best_sha="" best_ts="" best_idx=-1 best_sp="0"
   declare -A TESTED_SHAS=()
-  [ -n "$cur_head" ] && TESTED_SHAS["$cur_head"]=1
+  # Only skip cur_head if `final` actually graded a clean working tree!
+  if [ -n "$cur_head" ] && [ ! -f "$RUN_DIR/final/git-dirty" ]; then
+    TESTED_SHAS["$cur_head"]=1
+  fi
   if [ -n "$known_bad" ]; then
     local kb_full
     kb_full="$(in_task git -C /task/game rev-parse --verify "$known_bad" 2>/dev/null || true)"
@@ -1376,7 +1521,7 @@ PY
     TESTED_SHAS["$sha"]=1
     local bdir="$RUN_DIR/bisect-tmp"
     extract_commit_tree "$sha" "$RUN_DIR/final/src" "$bdir/src" || { rm -rf "$bdir"; return 1; }
-    MEV_REFERENCE_DIR="$REPO/$CACHE" "$REPO/scripts/grade.sh" --game "$GAME" "$bdir/src" "$bdir/grade" "${pub_args[@]}" \
+    MEV_REFERENCE_DIR="${MEV_REFERENCE_DIR:-$REPO/$CACHE}" "$REPO/scripts/grade.sh" --game "$GAME" "$bdir/src" "$bdir/grade" "${pub_args[@]}" \
       > "$bdir/grade.txt" 2>&1 || true
     local st p_ok sp
     st=$(python3 -c "import json; print(json.load(open('$bdir/grade/summary.json')).get('status',''))" 2>/dev/null || true)
@@ -1540,6 +1685,8 @@ PY
       rm -rf "$RUN_DIR/bisect-tmp"
     fi
   fi
+  local prev_trailing=0
+  prev_trailing=$(python3 -c "import json; print(int((json.load(open('$RUN_DIR/trajectory.json')).get('run_analytics') or {}).get('trailing_unverified_commits', 0)))" 2>/dev/null || echo 0)
   if [ -n "$best_sha" ] && [ -f "$RUN_DIR/bisect-best/grade/summary.json" ]; then
     python3 - "$RUN_DIR" "$START" "$PROFILE" "$best_sha" "$best_ts" "$best_idx" "$commits_net" "$PAUSED_S" <<'PY' || true
 import json, os, pathlib, sys
@@ -1603,10 +1750,10 @@ tmp = tp.with_suffix(".json.tmp")
 tmp.write_text(json.dumps(t, indent=1) + "\n")
 os.replace(tmp, tp)
 PY
-    rebuild_trajectory_json "$commits_net" "0"
+    rebuild_trajectory_json "$commits_net" "${prev_trailing:-0}"
     log "bisect_last_valid winner: ${best_sha:0:7} (commit $best_idx/$commits_net) -> $(python3 -c "import json;s=json.load(open('$RUN_DIR/bisect-best/grade/summary.json'));p=s.get('profiles',{}).get('$PROFILE',{});print('speedup=',p.get('speedup'),'cost_saved=',p.get('cost_saved'),'vs_o2=',p.get('vs_o2_speedup'))" 2>/dev/null)"
   else
-    rebuild_trajectory_json "$commits_net" "0"
+    rebuild_trajectory_json "$commits_net" "${prev_trailing:-0}"
     log "bisect_last_valid: no valid commit found beyond known checkpoints"
   fi
 }
@@ -1616,6 +1763,9 @@ write_manifest 0 0
 grade_checkpoint final
 bisect_last_valid
 save_artifacts_fast
+if [ -f "$REPO/tools/extract_economics.py" ]; then
+  python3 "$REPO/tools/extract_economics.py" "$RUN_DIR" --update-trajectory >/dev/null 2>&1 || true
+fi
 log "done: results in $RUN_DIR"
 }
 

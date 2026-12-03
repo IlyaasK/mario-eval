@@ -1,5 +1,5 @@
 {
-  "version": "4.3",
+  "version": "5.0",
   "target": "sm64",
   "contract": "sm64",
   "rom": "build/us/sm64.us.z64",
@@ -23,7 +23,9 @@
   "o2_reference_patch": "../calibration/r1-gcc-o2.patch",
   "protected_files": [
     "src/game/mev.c",
-    "src/game/mev.h"
+    "src/game/mev.h",
+    "asm/rom_header.s",
+    "asm/boot.s"
   ],
   "allowed_play_guards": {
     "Makefile": 2,
@@ -63,7 +65,7 @@
       "0d4203a9896f07a84e346017f36a050beccd67ad1c8abd63b6a88d0c3c8e5dbf",
       "743b919e2e6db715a7ae0034a6d205546881fb8117b669bbe92e8c93b0c8ea19",
       "cdd3d1b3713ae232a1c63b1b12f73d76c51b2ba42758c9f17f4cabe1bcd34743",
-      "00420219a86f6be7975698d7f55f286d3a02632294eaa20e79e8b60d30a9ca4a"
+      null
     ],
     "src/game/sound_init.c": [
       "586d91e108d229d9031ce5c71ecdc3a34d52424f192c65b6de40fa96209bbf41"
@@ -88,8 +90,7 @@
     "forbid_wrap_prefix": "__wrap_mev_",
     "isv_upper_imm": "0xb3ff",
     "isv_symbols": [
-      "mev_isv_write",
-      "mev_observe_and_end_frame"
+      "mev_isv_write"
     ],
     "mev_object": "build/us/src/game/mev.o"
   },
@@ -109,6 +110,7 @@
       "level_area",
       "mario_stats",
       "mario_action",
+      "mario_flags",
       "actor_count"
     ],
     "window_exact_fields": [],
@@ -117,9 +119,11 @@
       "mario_pos": 0.01,
       "mario_vel": 0.01,
       "mario_floor_height": 0.01,
+      "mario_ceil_height": 0.01,
       "cam_pos": 0.02,
       "cam_focus": 0.02
     },
+    "angle_tolerance": 4,
     "actor_tolerance": 0.1,
     "actor_radius": 2000
   },
@@ -180,7 +184,11 @@
     "channels": 2,
     "min_logmel_score": 0.95,
     "min_logmel_frame_score": 0.75,
-    "max_rms_ratio_err": 0.15
+    "max_logmel_tau": 18.0,
+    "max_rms_ratio_err": 0.15,
+    "min_frame_rms_ratio": 0.75,
+    "max_frame_rms_ratio": 1.33,
+    "min_hf_energy_ratio": 0.35
   },
   "section_weights": {
     "public": 0.0,
@@ -194,9 +202,13 @@
     "max_sp_dmem_coherence_errors_per_frame": 1.15,
     "max_dcache_coherence_errors_per_frame": 1.15,
     "max_kseg1_dirty_synonyms": 0,
+    "max_pi_direct_cpu_reads_delta": 0,
     "max_rdp_imrd_ub_pixels": 0,
+    "max_rdp_missing_sync_hazards_ratio": 1.25,
+    "max_rdp_missing_sync_hazards_extra": 32,
     "max_isv_unauthorized_writes": 0,
     "min_rsp_aud_ratio": 0.05,
+    "min_sp_aud_dma_ratio": 0.5,
     "max_frame0_extra_ticks": 46875000,
     "max_frame0_extra_rsp_cycles": 40000000,
     "max_frame0_extra_rdp_cycles": 20000000,

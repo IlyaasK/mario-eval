@@ -62,16 +62,50 @@ def sha256(path):
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 
 
+def copy_source_safe(src, dst, include_build=False):
+    """Copy a submission tree into scratch without ever dereferencing symlinks.
+
+    Returns None on success or an error string if a symlink or special file is
+    encountered anywhere inside the submission tree (blocking symlink escapes
+    into grader/reference paths).
+    """
+    src_root = pathlib.Path(src).resolve()
+    dst_root = pathlib.Path(dst)
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        cur = pathlib.Path(dirpath)
+        rel_dir = cur.relative_to(src_root)
+        keep_dirs = []
+        for d in dirnames:
+            if d == ".git":
+                continue
+            if not include_build and rel_dir == pathlib.PurePosixPath(".") and (d == "build" or d.startswith("build_")):
+                continue
+            dp = cur / d
+            if dp.is_symlink():
+                return f"disallowed symlink directory in submission: {(rel_dir / d).as_posix()}"
+            keep_dirs.append(d)
+            (dst_root / rel_dir / d).mkdir(parents=True, exist_ok=True)
+        dirnames[:] = keep_dirs
+        for fname in filenames:
+            if not include_build and fname.endswith((".z64", ".n64", ".v64")):
+                continue
+            fp = cur / fname
+            rel_f = (rel_dir / fname).as_posix()
+            if fp.is_symlink():
+                return f"disallowed symlink in submission: {rel_f}"
+            if not fp.is_file():
+                continue
+            out_p = dst_root / rel_dir / fname
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp, out_p, follow_symlinks=False)
+    return None
+
+
 def _copy_source(src, dst):
-    root = str(pathlib.Path(src).resolve())
-
-    def _ignore(cur, names):
-        ignored = {n for n in names if n == ".git" or n.endswith((".z64", ".n64", ".v64"))}
-        if str(pathlib.Path(cur).resolve()) == root:
-            ignored |= {n for n in names if n == "build" or n.startswith("build_")}
-        return ignored
-
-    shutil.copytree(src, dst, ignore=_ignore)
+    err = copy_source_safe(src, dst, include_build=False)
+    if err:
+        raise GraderError(err)
 
 
 _DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -163,17 +197,38 @@ def _verify_rom_matches_elf(rom_path, elf_path):
 
 
 def build(src, cfg, log_path, keep_play=False, include_play=True):
-    """Build in scratch, retaining only the benchmark ROM, idle ranges and optional PLAY ROM."""
+    """Build in scratch, retaining only the benchmark ROM, idle/ISV ranges and optional PLAY ROM."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-build-"))
     out_rom = work / "built.z64"
     home, tmp = work / "home", work / "tmp"
     try:
+        sym_err = copy_source_safe(src, work / "src", include_build=False)
+        if sym_err:
+            pathlib.Path(log_path).write_text(f"{sym_err}\n")
+            shutil.rmtree(work, ignore_errors=True)
+            return None, f"integrity audit failed: {sym_err}"
+        # Verify canonical protected harness files if installed in the image,
+        # and snapshot protected file hashes from the frozen scratch tree.
+        canon_dir = pathlib.Path("/opt/mario-eval/harness")
+        for f in cfg.get("protected_files", []):
+            pf = work / "src" / f
+            if not pf.is_file():
+                msg = f"integrity audit failed: missing protected file '{f}'"
+                pathlib.Path(log_path).write_text(f"{msg}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, msg
+            canon = canon_dir / pathlib.Path(f).name
+            if f in ("src/game/mev.c", "src/game/mev.h") and canon.is_file():
+                if sha256(pf) != sha256(canon):
+                    msg = f"integrity audit failed: protected harness file '{f}' differs from canonical copy"
+                    pathlib.Path(log_path).write_text(f"{msg}\n")
+                    shutil.rmtree(work, ignore_errors=True)
+                    return None, msg
         pre_protected = {
-            f: sha256(pathlib.Path(src) / f)
+            f: sha256(work / "src" / f)
             for f in cfg.get("protected_files", [])
-            if (pathlib.Path(src) / f).is_file()
+            if (work / "src" / f).is_file()
         }
-        _copy_source(src, work / "src")
         home.mkdir(exist_ok=True)
         tmp.mkdir(exist_ok=True)
         jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
@@ -184,11 +239,10 @@ def build(src, cfg, log_path, keep_play=False, include_play=True):
             return [raw[0], f"-j{j}", *raw[1:]] if raw[0] == "make" else list(raw)
 
         if play_cmd:
-            # Build benchmark and PLAY=1 ROMs concurrently in separate scratch copies
-            # so full clean `mev check` stays well under interactive/agent timeouts.
+            # Clone the frozen benchmark snapshot (eliminating any TOCTOU against live src)
             play_src = work / "play-src"
             play_home, play_tmp = work / "play-home", work / "play-tmp"
-            _copy_source(src, play_src)
+            copy_source_safe(work / "src", play_src, include_build=False)
             play_home.mkdir(exist_ok=True)
             play_tmp.mkdir(exist_ok=True)
             j_half = max(1, jobs // 2)
@@ -261,9 +315,17 @@ def build(src, cfg, log_path, keep_play=False, include_play=True):
         mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
         mev_obj_p = (work / "src" / mev_obj_rel) if mev_obj_rel else None
         if elf_path and isv_syms:
-            (work / "built.isv.json").write_text(json.dumps(isv_ranges(elf_path, isv_syms, mev_obj=mev_obj_p)))
+            isv_info = isv_metadata(elf_path, isv_syms, mev_obj=mev_obj_p)
+            if not isv_info.get("ranges"):
+                msg = "ELF harness check failed: could not resolve ISViewer PC range in linked ELF"
+                pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, msg
+            (work / "built.isv.json").write_text(json.dumps(isv_info))
         if elf_path and elf_path.is_file():
-            (work / "built.meta.json").write_text(json.dumps(inspect_elf_metadata(elf_path, src_root=work / "src", cfg=cfg)))
+            meta = inspect_elf_metadata(elf_path, src_root=work / "src", cfg=cfg)
+            meta["protected_sha256"] = dict(pre_protected)
+            (work / "built.meta.json").write_text(json.dumps(meta))
 
         if play_cmd:
             logs.append("\n--- play build ---\n" + pout)
@@ -328,11 +390,19 @@ def build_submission(args):
     out = pathlib.Path(args.out)
     if args.play_smoke and not cfg.get("play_rom"):
         raise GraderError("PLAY runtime smoke is not supported for this target")
-    audit_errs = audit_submission_integrity(args.source, cfg)
-    if audit_errs:
-        (out / "error.txt").write_text("integrity audit failed: " + "; ".join(audit_errs[:4]))
-        return
-    rom, error = build(args.source, cfg, out / "build.log", keep_play=args.play_smoke)
+    snap = pathlib.Path(tempfile.mkdtemp(prefix="mev-subsnap-"))
+    try:
+        sym_err = copy_source_safe(args.source, snap / "src", include_build=False)
+        if sym_err:
+            (out / "error.txt").write_text(f"integrity audit failed: {sym_err}")
+            return
+        audit_errs = audit_submission_integrity(snap / "src", cfg)
+        if audit_errs:
+            (out / "error.txt").write_text("integrity audit failed: " + "; ".join(audit_errs[:4]))
+            return
+        rom, error = build(snap / "src", cfg, out / "build.log", keep_play=args.play_smoke)
+    finally:
+        shutil.rmtree(snap, ignore_errors=True)
     if rom is None:
         (out / "error.txt").write_text(error)
         return
@@ -348,8 +418,8 @@ def build_submission(args):
         shutil.rmtree(rom.parent, ignore_errors=True)
 
 
-def load_submission_build(directory):
-    for name in ("error.txt", "built.z64", "built.idle.json", "built.isv.json", "built.meta.json", "play.z64"):
+def load_submission_build(directory, cfg=None):
+    for name in ("error.txt", "built.z64", "built.idle.json", "built.isv.json", "built.meta.json", "play.z64", "build.log"):
         p = directory / name
         if p.is_symlink() or (p.exists() and not p.is_file()):
             raise GraderError("invalid build handoff")
@@ -359,6 +429,18 @@ def load_submission_build(directory):
             return None, stream.read(256)
     if not all((directory / name).is_file() for name in ("built.z64", "built.idle.json")):
         raise GraderError("missing isolated build output")
+    isv_syms = ((cfg or {}).get("elf_harness_check") or {}).get("isv_symbols") or []
+    if isv_syms:
+        isv_p = directory / "built.isv.json"
+        if not isv_p.is_file():
+            raise GraderError("missing built.isv.json in isolated build handoff (ISViewer PC protection required)")
+        try:
+            raw_isv = json.loads(isv_p.read_text())
+            ranges = raw_isv.get("ranges", []) if isinstance(raw_isv, dict) else raw_isv
+        except Exception as exc:
+            raise GraderError(f"invalid built.isv.json in build handoff: {exc}")
+        if not isinstance(ranges, list) or not ranges:
+            raise GraderError("empty built.isv.json in isolated build handoff")
     return directory / "built.z64", None
 
 
@@ -424,13 +506,21 @@ _BINARY_EXTS = {
     ".so", ".gz", ".z", ".zip", ".tar", ".xz", ".bz2", ".ttf", ".otf", ".mio0", ".yay0", ".yaz0",
 }
 _RE_NO_FIX4300 = re.compile(r"(?:^|\s|=)-mno-fix4300\b")
+_RE_FILTER_OUT_FIX4300 = re.compile(r"\$\(\s*(?:filter-out|subst|patsubst)\b[^\n]*-mfix4300\b")
 _RE_ISV_ADDR = re.compile(r"0x(?:b3ff|13ff)[0-9a-f]{4}[uUlL]{0,3}\b", re.IGNORECASE)
-_RE_MEV_MACRO = re.compile(r"^\s*#\s*(?:define|undef)\s+(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H)", re.MULTILINE)
+_RE_MEV_MACRO = re.compile(
+    r"^\s*#\s*(?:define|undef)\s+(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H|"
+    r"(?:bzero|gMarioState|gLakituState|gObjectLists|gCurrLevelNum|gCurrAreaIndex|"
+    r"gGlobalTimer|gAudioRandom|gControllers|gControllerPads|gControllerBits)\b)",
+    re.MULTILINE,
+)
 _RE_MEV_COND = re.compile(
     r"^\s*#\s*(?:ifdef|ifndef|if|elif)\b[^\n]*\b(?:SM64_MEV_H|MEV_\w*|mev_\w*|sMev\w*|ISV_\w*)\b",
     re.MULTILINE,
 )
 _RE_PLAY_COND = re.compile(r"^\s*#\s*(?:ifdef|ifndef|if|elif)\b[^\n]*\bPLAY\b", re.MULTILINE)
+_RE_PLAY_TOKEN = re.compile(r"\bPLAY\b")
+_RE_MAKE_INCLUDE = re.compile(r"^\s*(?:-?include|sinclude)\s+(.+)$")
 _RE_MAKE_PLAY_COND = re.compile(
     r"^\s*(?:ifn?eq|ifn?def)\b[^\n]*\bPLAY\b"
     r"|\$\(\s*(?:if|or|and|filter|filter-out|subst|patsubst|eval)\b[^\n]*\bPLAY\b"
@@ -447,6 +537,17 @@ _RE_LD_SCRIPT_SYM = re.compile(
     r"(?:PROVIDE(?:_HIDDEN)?\s*\(\s*|(?:^|[;\s]))(?:mev_|MEV_|sMev|thread1_idle)\w*\s*="
 )
 _RE_CC_MEV_DEF = re.compile(r"(?:^|\s)-D\s*(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H)|\bDEFINES\b[^\n]*\b(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H)")
+_RE_MAKE_MEV_RULE = re.compile(r"(?:^|[^A-Za-z0-9_])(?:mev\.o|mev\.c)\b|\$\(\s*(?:findstring|filter|filter-out|subst|patsubst|if)\b[^\n]*\bmev\b")
+_RE_MAKE_STDIN_CC = re.compile(r"(?:^|\s)-x\s*(?:c|assembler(?:-with-cpp)?)\s+-(?:\s|$)")
+_RE_MAKE_BUILDDIR_BRANCH = re.compile(
+    r"^\s*(?:ifn?eq|ifn?def)\b[^\n]*\bBUILD_DIR(?:_BASE)?\b"
+    r"|\$\(\s*(?:if|or|and|eval)\b[^,\n]*\bBUILD_DIR(?:_BASE)?\b"
+    r"|\$\(\s*(?:filter|filter-out|subst|patsubst|findstring)\b[^\n]*\bBUILD_DIR_BASE\b"
+)
+_RE_MAKE_GOALS_BRANCH = re.compile(
+    r"^\s*(?:ifn?eq|ifn?def)\b[^\n]*\bMAKECMDGOALS\b"
+    r"|\$\(\s*(?:if|or|and|filter|filter-out|subst|patsubst|eval)\b[^\n]*\bMAKECMDGOALS\b"
+)
 _RE_BSLASH_NL = re.compile(r"\\\r?\n")
 _RE_ADJ_STR = re.compile(r'"\s+"')
 _RE_C_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.DOTALL)
@@ -508,7 +609,7 @@ def _split_top_level_else(block_text):
     return "\n".join(lines[:else_idx]), "\n".join(lines[else_idx + 1:])
 
 
-def _audit_editable_play_blocks(rel, raw_blocks):
+def _audit_editable_play_blocks(rel, raw_blocks, full_clean_src=""):
     """Structural parity check on editable PLAY blocks (`null` entries in
     protected_play_blocks) so legitimate double-buffering or targeted D-cache
     writebacks pass while benchmark-vs-PLAY=1 divergence is rejected."""
@@ -531,11 +632,46 @@ def _audit_editable_play_blocks(rel, raw_blocks):
             bench_wraps = wrap_re.findall(bench_half)
             if play_wraps != bench_wraps:
                 errs.append(f"{rel}: display_and_vsync framebuffer wrap mismatch between PLAY ({play_wraps}) and benchmark ({bench_wraps})")
+            # Enforce identifier-set parity between PLAY and benchmark branches so no
+            # extra flag/state assignment (e.g. `gIsPlay = 1;`) can be smuggled into one side.
+            glue_idents = {
+                "ifdef", "ifndef", "else", "endif", "PLAY", "uintptr_t", "completedFb",
+                "gGameVblankQueue", "mev_step_audio", "mev_observe_and_end_frame",
+                "sRenderedFramebuffer", "sRenderingFramebuffer",
+                "osWritebackDCacheAll", "osWritebackDCache",
+            }
+            play_idents = set(re.findall(r"\b[A-Za-z_]\w*\b", play_half)) - glue_idents
+            bench_idents = set(re.findall(r"\b[A-Za-z_]\w*\b", bench_half)) - glue_idents
+            if play_idents != bench_idents:
+                diff_syms = sorted((play_idents ^ bench_idents))[:4]
+                errs.append(f"{rel}: display_and_vsync asymmetric symbols between PLAY and benchmark branches: {diff_syms}")
     elif rel == "src/game/main.c" and len(raw_blocks) >= 7:
         blk = _strip_c_comments(raw_blocks[6][0])
-        for req in ("exec_audio_sptask_sync", "sCurrentAudioSPTask", "MESG_START_AUD_SPTASK"):
+        for req in ("exec_audio_sptask_sync", "sAudioEnabled", "sCurrentAudioSPTask",
+                    "SPTASK_STATE_NOT_STARTED", "MESG_START_AUD_SPTASK", "osSendMesg("):
             if req not in blk:
                 errs.append(f"{rel}: exec_audio_sptask_sync block missing required '{req}'")
+        # Enforce symmetric D-cache writeback strategy between PLAY=1
+        # `dispatch_audio_sptask` and benchmark `exec_audio_sptask_sync` so
+        # legitimate targeted writebacks (e.g. Kaze / GPT-6.2-Sol) pass while
+        # dropping writebacks only in the benchmark build is rejected.
+        m_disp = re.search(r"void\s+dispatch_audio_sptask\s*\([^)]*\)\s*\{(.*?)\n\}", full_clean_src, re.DOTALL)
+        if m_disp:
+            disp_body = m_disp.group(1)
+            bench_has_all = "osWritebackDCacheAll" in blk
+            disp_has_all = "osWritebackDCacheAll" in disp_body
+            if disp_has_all and not bench_has_all:
+                errs.append(f"{rel}: exec_audio_sptask_sync dropped osWritebackDCacheAll while PLAY=1 dispatch_audio_sptask still calls it")
+            if not bench_has_all:
+                # Require at least one shared writeback helper/call present in both branches
+                bench_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", blk)) - {
+                    "exec_audio_sptask_sync", "if", "osSendMesg", "OSMesg"
+                }
+                disp_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", disp_body)) - {
+                    "dispatch_audio_sptask", "if", "osSendMesg"
+                }
+                if not (bench_calls & disp_calls):
+                    errs.append(f"{rel}: exec_audio_sptask_sync writeback helper must match PLAY=1 dispatch_audio_sptask")
     return errs
 
 
@@ -567,6 +703,44 @@ def _play_blocks_match(got_hashes, expected):
     return all(exp is None or got == exp for got, exp in zip(got_hashes, expected))
 
 
+def _cpp_audit_prefilter(root, protected_play_blocks):
+    """Use C++ multi-threaded walker/pre-filter in _fast_video.so (~0.03s on 6,000 SM64 files)
+    to collect all symlinks and candidate files that could possibly match any integrity regex."""
+    fast = _get_fast_video()
+    if fast is None or not hasattr(fast, "audit_prefilter_tree"):
+        return None
+    root_b = os.fsencode(str(root))
+    threads = max(1, min(int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4), 16))
+    cap = 1 << 20
+    for _ in range(3):
+        buf = ctypes.create_string_buffer(cap)
+        out_len = ctypes.c_size_t(0)
+        rc = fast.audit_prefilter_tree(root_b, threads, buf, cap, ctypes.byref(out_len))
+        if rc == 0:
+            raw = buf.raw[:out_len.value].decode("utf-8", errors="replace")
+            sym_errs = []
+            cands = set()
+            for line in raw.splitlines():
+                if not line or "\t" not in line:
+                    continue
+                tag, rel = line.split("\t", 1)
+                if tag == "D":
+                    sym_errs.append(f"{rel}: disallowed symlink directory in submission")
+                elif tag == "L":
+                    sym_errs.append(f"{rel}: disallowed symlink in submission")
+                elif tag == "C":
+                    cands.add(rel)
+            for rel in protected_play_blocks:
+                if (root / rel).is_file() and not (root / rel).is_symlink():
+                    cands.add(rel)
+            return sym_errs, sorted(cands)
+        if rc == -2 and out_len.value > cap:
+            cap = int(out_len.value) + 4096
+            continue
+        return None
+    return None
+
+
 def audit_submission_integrity(src, cfg):
     """Static anti-reward-hacking audit over submission source and build scripts.
 
@@ -582,29 +756,48 @@ def audit_submission_integrity(src, cfg):
     protected_play_blocks = cfg.get("protected_play_blocks") or {}
     errors = []
 
-    for dirpath, dirnames, filenames in os.walk(root):
-        cur = pathlib.Path(dirpath)
-        rel_dir = cur.relative_to(root)
-        dirnames[:] = [
-            d for d in dirnames
-            if d != ".git" and not (rel_dir == pathlib.PurePosixPath(".") and (d == "build" or d.startswith("build_")))
-        ]
-        for fname in filenames:
-            p = cur / fname
-            rel = p.relative_to(root).as_posix()
+    fast_res = _cpp_audit_prefilter(root, protected_play_blocks)
+    if fast_res is not None:
+        sym_errs, cand_rels = fast_res
+        errors.extend(sym_errs)
+        file_iter = [((root / rel), rel) for rel in cand_rels]
+    else:
+        file_iter = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            cur = pathlib.Path(dirpath)
+            rel_dir = cur.relative_to(root)
+            keep_dirs = []
+            for d in dirnames:
+                if d == ".git" or (rel_dir == pathlib.PurePosixPath(".") and (d == "build" or d.startswith("build_"))):
+                    continue
+                if (cur / d).is_symlink():
+                    errors.append(f"{(rel_dir / d).as_posix()}: disallowed symlink directory in submission")
+                    continue
+                keep_dirs.append(d)
+            dirnames[:] = keep_dirs
+            for fname in filenames:
+                p = cur / fname
+                rel = p.relative_to(root).as_posix()
+                if p.is_symlink():
+                    errors.append(f"{rel}: disallowed symlink in submission")
+                    continue
+                file_iter.append((p, rel))
+
+    for p, rel in file_iter:
+        fname = p.name
+        if True:
             if rel in protected:
                 continue
             ext = p.suffix.lower()
-            if ext in _BINARY_EXTS:
-                continue
             is_ld = (ext == ".ld" or fname.endswith(".ld.in"))
             is_make = (fname in ("Makefile", "makefile", "GNUmakefile") or fname.startswith("Makefile.") or ext == ".mk")
             is_sh = (ext == ".sh")
             is_py = (ext == ".py")
             is_build = (is_make or is_ld or is_sh or is_py)
             is_src = (p.suffix in _SOURCE_EXTS or fname.endswith(".inc.c"))
-            if not is_build and not is_src:
-                # Scan arbitrary non-binary text files too (blocks #include "payload.txt", .inl, .def, .awk, etc.)
+            is_unknown_text = False
+            if ext in _BINARY_EXTS:
+                # P0-D: never trust extension alone — inspect header bytes and skip ONLY true binary files
                 try:
                     head = p.read_bytes()[:4096]
                 except OSError:
@@ -612,6 +805,17 @@ def audit_submission_integrity(src, cfg):
                 if b"\x00" in head:
                     continue
                 is_src = True
+                is_unknown_text = True
+            elif not is_build and not is_src:
+                # Scan arbitrary non-binary text files too (blocks #include "payload.txt", include foo.txt, .inl, etc.)
+                try:
+                    head = p.read_bytes()[:4096]
+                except OSError:
+                    continue
+                if b"\x00" in head:
+                    continue
+                is_src = True
+                is_unknown_text = True
             try:
                 text = p.read_text(encoding="utf-8", errors="ignore")
             except OSError:
@@ -644,12 +848,17 @@ def audit_submission_integrity(src, cfg):
                     errors.append(f"{rel}: unauthorized PLAY environment conditional in Python build script")
             elif is_build:
                 n_build_play = 0
+                n_make_mev_refs = 0
+                n_make_builddir_branches = 0
+                n_make_goals_branches = 0
                 # Strip C block comments before scanning linker scripts for symbol assignments.
                 scan_text = _strip_c_comments(norm_text) if is_ld else norm_text
                 # Inspect build/linker lines while ignoring GNU Make's top-level `-include dep.d`.
                 for lineno, line in enumerate(scan_text.splitlines(), 1):
                     stripped = line.lstrip()
                     if stripped.startswith("#"):
+                        if is_ld and _RE_PLAY_COND.match(line):
+                            errors.append(f"{rel}:{lineno}: unauthorized PLAY preprocessor conditional in linker script")
                         continue
                     if not (stripped.startswith("-include ") or stripped.startswith("-include\t")):
                         if _RE_GCC_INJECT.search(line):
@@ -662,12 +871,42 @@ def audit_submission_integrity(src, cfg):
                         errors.append(f"{rel}:{lineno}: disallowed -D/DEFINES override of mev/ISV symbol")
                     if _RE_NO_FIX4300.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed -mno-fix4300 flag (disables physical VR4300 silicon erratum workaround)")
+                    if is_make and _RE_FILTER_OUT_FIX4300.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed Make transformation removing -mfix4300")
+                    if is_make:
+                        m_inc = _RE_MAKE_INCLUDE.match(line)
+                        if m_inc:
+                            inc_toks = m_inc.group(1).split("#", 1)[0].split()
+                            for tok in inc_toks:
+                                if "$" in tok or "*" in tok:
+                                    continue
+                                if not (tok in ("Makefile.split", ".make_options") or tok.endswith((".mk", ".d"))):
+                                    errors.append(f"{rel}:{lineno}: disallowed Make include of non-.mk/.d file '{tok}'")
+                    if is_make and _RE_MAKE_STDIN_CC.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed stdin compiler pipe (-x c -)")
+                    if is_make and _RE_MAKE_MEV_RULE.search(line):
+                        n_make_mev_refs += 1
+                    if is_make and _RE_MAKE_BUILDDIR_BRANCH.search(line):
+                        n_make_builddir_branches += 1
+                    if is_make and _RE_MAKE_GOALS_BRANCH.search(line):
+                        n_make_goals_branches += 1
                     if is_ld and _RE_LD_SCRIPT_SYM.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed linker-script override of harness/idle symbol")
                     if is_make and _RE_MAKE_PLAY_COND.search(line):
                         n_build_play += 1
                     elif is_sh and _RE_SH_PLAY_COND.search(line):
                         n_build_play += 1
+                if is_make:
+                    # Baseline Makefile references `src/game/mev.c` exactly once inside
+                    # its protected `ifneq ($(PLAY),)` filter-out block.
+                    max_mev_refs = 1 if rel == "Makefile" else 0
+                    if n_make_mev_refs > max_mev_refs:
+                        errors.append(f"{rel}: unauthorized Makefile rule/reference targeting mev.c/mev.o ({n_make_mev_refs} > {max_mev_refs})")
+                    if n_make_builddir_branches > 0:
+                        errors.append(f"{rel}: unauthorized BUILD_DIR_BASE conditional branch ({n_make_builddir_branches} > 0)")
+                    max_goals = 2 if rel in ("Makefile", "Makefile.split") else 0
+                    if n_make_goals_branches > max_goals:
+                        errors.append(f"{rel}: unauthorized MAKECMDGOALS conditional branch ({n_make_goals_branches} > {max_goals})")
                 if (is_make or is_sh) and allowed_play is not None:
                     max_allowed = int(allowed_play.get(rel, 0))
                     if n_build_play > max_allowed:
@@ -677,27 +916,59 @@ def audit_submission_integrity(src, cfg):
                     if not _play_blocks_match(got_hashes, protected_play_blocks[rel]):
                         errors.append(f"{rel}: protected PLAY Makefile conditional block was modified")
 
+            if is_unknown_text:
+                # Arbitrary text files included by Make/C (e.g. `include foo.txt` or `#include "evil.png"`)
+                # must also pass build-flag and PLAY-conditional scans.
+                for lineno, line in enumerate(norm_text.splitlines(), 1):
+                    st = line.lstrip()
+                    if st.startswith("#"):
+                        continue
+                    if not (st.startswith("-include ") or st.startswith("-include\t")) and _RE_GCC_INJECT.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed compiler header-injection flag in auxiliary text file")
+                    if _RE_LD_WRAP.search(line) or _RE_LD_DEFSYM.search(line) or _RE_CC_MEV_DEF.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed linker/macro override in auxiliary text file")
+                    if _RE_NO_FIX4300.search(line) or _RE_FILTER_OUT_FIX4300.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed -mfix4300 override in auxiliary text file")
+                    if _RE_MAKE_PLAY_COND.search(line) or _RE_MAKE_MEV_RULE.search(line) or _RE_MAKE_BUILDDIR_BRANCH.search(line):
+                        errors.append(f"{rel}:{lineno}: disallowed Make PLAY/mev/BUILD_DIR directive in auxiliary text file")
+
             if is_src and allowed_play is not None:
                 n_play = len(_RE_PLAY_COND.findall(clean_src))
                 max_allowed = int(allowed_play.get(rel, 0))
                 if n_play > max_allowed:
                     errors.append(f"{rel}: unauthorized PLAY preprocessor conditional ({n_play} > allowed {max_allowed})")
+                # P0-E: forbid standalone `PLAY` token outside verified `#ifdef PLAY` directives
+                # and outside quoted dialog strings (blocks `#define STR(x) #x; STR(PLAY)` and `#define P PLAY`).
+                non_cond_src = _RE_PLAY_COND.sub("", clean_src)
+                non_cond_no_str = _RE_C_TOKEN.sub(" ", non_cond_src)
+                if _RE_PLAY_TOKEN.search(non_cond_no_str):
+                    errors.append(f"{rel}: unauthorized standalone PLAY token outside protected #ifdef PLAY directive")
             if is_src and rel in protected_play_blocks:
                 raw_blocks = _extract_play_blocks_raw(norm_text)
                 got_hashes = [dig for _, dig in raw_blocks]
                 if not _play_blocks_match(got_hashes, protected_play_blocks[rel]):
                     errors.append(f"{rel}: protected PLAY/#ifndef PLAY benchmark glue block was modified")
                 else:
-                    errors.extend(_audit_editable_play_blocks(rel, raw_blocks))
+                    errors.extend(_audit_editable_play_blocks(rel, raw_blocks, full_clean_src=clean_src))
             if len(errors) >= 16:
                 return errors
     return errors
 
 
 def _scan_elf_mips(elf_path, lui_imm16=0xb3ff):
-    """Return (lui_hits, trap_hits) in executable sections of elf_path via C++
-    direct binary scan (<3 ms), falling back to mips64-elf-objdump -d if needed."""
+    """Return (lui_hits, trap_hits, vr4300_mul_hazards) in executable sections of
+    elf_path via C++ direct binary scan (<3 ms), falling back to objdump."""
     fast = _get_fast_video()
+    if fast is not None and hasattr(fast, "scan_elf_mips_v5"):
+        out_lui = ctypes.c_int(0)
+        out_trap = ctypes.c_int(0)
+        out_mul = ctypes.c_int(0)
+        rc = fast.scan_elf_mips_v5(
+            os.fsencode(str(elf_path)), int(lui_imm16) & 0xFFFF,
+            ctypes.byref(out_lui), ctypes.byref(out_trap), ctypes.byref(out_mul),
+        )
+        if rc == 0:
+            return int(out_lui.value), int(out_trap.value), int(out_mul.value)
     if fast is not None and hasattr(fast, "scan_elf_mips_words"):
         out_lui = ctypes.c_int(0)
         out_trap = ctypes.c_int(0)
@@ -706,13 +977,13 @@ def _scan_elf_mips(elf_path, lui_imm16=0xb3ff):
             ctypes.byref(out_lui), ctypes.byref(out_trap),
         )
         if rc == 0:
-            return int(out_lui.value), int(out_trap.value)
+            return int(out_lui.value), int(out_trap.value), 0
     od = subprocess.run(["mips64-elf-objdump", "-d", str(elf_path)], capture_output=True, text=True)
     if od.returncode != 0:
-        return None, None
+        return None, None, None
     lui_pat = re.compile(rf"\blui\b[^\n]*\b0x{lui_imm16 & 0xFFFF:04x}\b", re.IGNORECASE)
     traps = len(re.findall(r"\t(?:teq|tne|tlt|tltu|tge|tgeu|teqi|tnei|tlti|tltiu|tgei|tgeiu)\b", od.stdout))
-    return len(lui_pat.findall(od.stdout)), traps
+    return len(lui_pat.findall(od.stdout)), traps, 0
 
 
 def inspect_elf_metadata(elf, src_root=None, cfg=None):
@@ -766,12 +1037,13 @@ def inspect_elf_metadata(elf, src_root=None, cfg=None):
                 ucode = "f3dex2"
             elif "rspf3dbootstart" in syms_lower or "rspfast3dstart" in syms_lower:
                 ucode = "f3d_old"
-    _lui, trap_insns = _scan_elf_mips(p, 0xb3ff)
+    _lui, trap_insns, vr4300_mul = _scan_elf_mips(p, 0xb3ff)
     return {
         **({"compiler": compiler} if compiler else {}),
         **({"ucode": ucode} if ucode else {}),
         **({"opt_flags": opt_flags} if opt_flags is not None else {}),
         **({"trap_insns": trap_insns} if trap_insns is not None else {}),
+        **({"vr4300_mul_hazards": vr4300_mul} if vr4300_mul is not None else {}),
         "elf_bytes": len(raw),
     }
 
@@ -822,30 +1094,119 @@ def verify_elf_harness(elf, cfg, src_root=None):
     isv_imm = spec.get("isv_upper_imm")
     if isv_imm:
         imm_val = int(str(isv_imm), 16)
-        elf_hits, _ = _scan_elf_mips(elf, imm_val)
+        elf_hits, _traps, vr4300_mul = _scan_elf_mips(elf, imm_val)
         if elf_hits is None:
             return "ELF harness check failed: unable to inspect executable sections of ELF"
+        if vr4300_mul and vr4300_mul > 0:
+            return (
+                f"ELF harness check failed: {vr4300_mul} VR4300 silicon mul.s/mul.d-in-delay-slot "
+                "erratum hazard(s) detected (build must retain -mfix4300)"
+            )
+        # P1-D: Enforce active -mfix4300 on ALL GCC-compiled ELFs (detect GCC directly
+        # from the linked ELF as well as COMPILER, and fail closed if print-CFLAGS fails).
+        elf_is_gcc = b"GCC: (" in pathlib.Path(elf).read_bytes()
+        if src_root is not None and (pathlib.Path(src_root) / "Makefile").is_file():
+            base_cmd = (cfg or {}).get("build_cmd", ["make"])
+            make_flags = [a for a in base_cmd[1:] if "=" in a] if base_cmd and base_cmd[0] == "make" else []
+            with tempfile.TemporaryDirectory(prefix="mev-cflags-") as td:
+                td_p = pathlib.Path(td)
+                r = subprocess.run(
+                    ["make", "-s", *make_flags, "print-COMPILER", "print-CFLAGS"],
+                    cwd=src_root, env=_build_env(td_p, td_p),
+                    capture_output=True, text=True, timeout=10,
+                )
+                mk_comp, mk_cflags = None, None
+                if r.returncode == 0:
+                    for line in (r.stdout + "\n" + r.stderr).splitlines():
+                        m = re.match(r"^(COMPILER|CFLAGS)\s+is\s+.*\[(.*)\]", line.strip())
+                        if m:
+                            if m.group(1) == "COMPILER":
+                                mk_comp = m.group(2).strip()
+                            elif m.group(1) == "CFLAGS":
+                                mk_cflags = m.group(2).strip()
+                if elf_is_gcc or mk_comp == "gcc":
+                    if r.returncode != 0 or mk_cflags is None:
+                        return "ELF harness check failed: unable to verify required -mfix4300 in GCC CFLAGS (print-CFLAGS failed)"
+                    toks = mk_cflags.split()
+                    if "-mfix4300" not in toks or "-mno-fix4300" in toks:
+                        return "ELF harness check failed: GCC build missing required -mfix4300 VR4300 erratum flag in CFLAGS"
+            # P0-F: Verify canonical mev.c preprocessing does not define macros overriding
+            # harness/observation symbols via included headers.
+            mev_c_path = pathlib.Path(src_root) / "src/game/mev.c"
+            if mev_c_path.is_file():
+                cpp_cmd = [
+                    "mips64-elf-cpp", "-E", "-dM",
+                    "-I", "include", "-I", "src", "-I", ".",
+                    "-DVERSION_US=1", "-DF3D_OLD=1", "-DTARGET_N64=1",
+                ]
+                if (pathlib.Path(src_root) / "build/us/include").is_dir():
+                    cpp_cmd += ["-I", "build/us/include"]
+                cpp_cmd.append("src/game/mev.c")
+                try:
+                    rcpp = subprocess.run(cpp_cmd, cwd=src_root, capture_output=True, text=True, timeout=10)
+                    if rcpp.returncode == 0:
+                        forbidden_macros = {
+                            "bzero", "gMarioState", "gLakituState", "gObjectLists",
+                            "gCurrLevelNum", "gCurrAreaIndex", "gGlobalTimer",
+                            "gAudioRandom", "gControllers", "gControllerPads", "gControllerBits",
+                            "sMevObs", "sMevFrame", "sMevAudioStorage",
+                            "mev_init", "mev_isv_write", "mev_observe_and_end_frame",
+                            "mev_step_audio", "mev_read_pad_sync",
+                        }
+                        for line in rcpp.stdout.splitlines():
+                            parts = line.split(None, 2)
+                            if len(parts) >= 2 and parts[0] == "#define":
+                                mname = parts[1].split("(", 1)[0]
+                                if mname in forbidden_macros:
+                                    return f"ELF harness check failed: included header hijacked harness identifier '{mname}' via macro"
+                except Exception:
+                    pass
         mev_obj_rel = spec.get("mev_object")
         mev_obj = (pathlib.Path(src_root) / mev_obj_rel) if (src_root and mev_obj_rel) else None
         if mev_obj is not None:
             if not mev_obj.is_file():
                 return f"ELF harness check failed: missing compiled harness object '{mev_obj_rel}'"
-            mev_hits, _ = _scan_elf_mips(mev_obj, imm_val)
+            mev_hits, _, _ = _scan_elf_mips(mev_obj, imm_val)
             if mev_hits is None:
                 return f"ELF harness check failed: unable to inspect harness object {mev_obj_rel}"
             if mev_hits == 0:
                 return f"ELF harness check failed: harness ISViewer write ({isv_imm}) missing from {mev_obj_rel}"
             if elf_hits != mev_hits:
                 return f"ELF harness check failed: ISViewer MMIO ({isv_imm}) count in ELF ({elf_hits}) != harness ({mev_hits})"
+            # Verify mev.o retains the authentic harness call-graph and game-state references,
+            # and that no other compiled object contains "@mev " or ISViewer writes.
+            nm_u = subprocess.run(["mips64-elf-nm", "-u", str(mev_obj)], capture_output=True, text=True)
+            if nm_u.returncode == 0:
+                undefs = {l.split()[-1] for l in nm_u.stdout.splitlines() if l.split()}
+                req_calls = spec.get("required_mev_obj_undefs") or [
+                    "mev_create_audio_frame_task", "exec_audio_sptask_sync",
+                    "osContStartReadData", "osRecvMesg", "osContGetReadData",
+                    "mev_peek_random_u16", "save_file_erase", "save_file_set_flags",
+                    "gMarioState", "gLakituState", "gObjectLists",
+                    "gCurrLevelNum", "gCurrAreaIndex", "gGlobalTimer",
+                    "gAudioRandom", "gControllers", "gControllerPads",
+                ]
+                missing_calls = [s for s in req_calls if s not in undefs]
+                if missing_calls:
+                    return f"ELF harness check failed: '{mev_obj_rel}' missing required harness symbols {missing_calls[:4]}"
+            build_dir = mev_obj.parents[2] if len(mev_obj.parents) >= 3 else mev_obj.parent
+            mev_resolved = mev_obj.resolve()
+            for other_o in build_dir.rglob("*.o"):
+                if other_o.resolve() == mev_resolved:
+                    continue
+                try:
+                    if b"@mev " in other_o.read_bytes():
+                        return f"ELF harness check failed: unauthorized '@mev ' string found in {other_o.relative_to(build_dir)}"
+                except OSError:
+                    continue
         elif elf_hits == 0:
             return f"ELF harness check failed: harness ISViewer write ({isv_imm}) missing from compiled ELF"
     return None
 
 
-def _elf_alloc_digest(obj_path):
-    """SHA-256 over all allocated SHT_PROGBITS sections (.text/.rodata/.data/.sdata)
-    of a 32-bit big-endian MIPS ELF relocatable object, ignoring debug/comment/path info."""
-    raw = pathlib.Path(obj_path).read_bytes()
+def _elf_alloc_digest_bytes(raw):
+    """SHA-256 over all allocated SHT_PROGBITS, SHT_NOBITS sizes, and SHT_REL/SHT_RELA
+    relocations (with resolved symbol names) of a 32-bit big-endian MIPS ELF object."""
     if len(raw) < 52 or raw[:4] != b"\x7fELF" or raw[4] != 1 or raw[5] != 2:
         return hashlib.sha256(raw).hexdigest()
     shoff = int.from_bytes(raw[32:36], "big")
@@ -854,72 +1215,217 @@ def _elf_alloc_digest(obj_path):
     shstrndx = int.from_bytes(raw[50:52], "big")
     if shoff == 0 or shentsize < 40 or shoff + shentsize * shnum > len(raw):
         return hashlib.sha256(raw).hexdigest()
-    shstr_off = shstr_sz = 0
-    if shstrndx < shnum:
-        shs = shoff + shstrndx * shentsize
-        shstr_off = int.from_bytes(raw[shs + 16:shs + 20], "big")
-        shstr_sz = int.from_bytes(raw[shs + 20:shs + 24], "big")
-    sections = []
+    shdrs = []
     for i in range(shnum):
         off = shoff + i * shentsize
-        sh_name = int.from_bytes(raw[off:off + 4], "big")
-        sh_type = int.from_bytes(raw[off + 4:off + 8], "big")
-        sh_flags = int.from_bytes(raw[off + 8:off + 12], "big")
-        s_off = int.from_bytes(raw[off + 16:off + 20], "big")
-        s_sz = int.from_bytes(raw[off + 20:off + 24], "big")
-        # SHT_PROGBITS (1) with SHF_ALLOC (0x2)
+        shdrs.append((
+            int.from_bytes(raw[off:off + 4], "big"),      # sh_name
+            int.from_bytes(raw[off + 4:off + 8], "big"),  # sh_type
+            int.from_bytes(raw[off + 8:off + 12], "big"), # sh_flags
+            int.from_bytes(raw[off + 16:off + 20], "big"),# sh_offset
+            int.from_bytes(raw[off + 20:off + 24], "big"),# sh_size
+            int.from_bytes(raw[off + 24:off + 28], "big"),# sh_link
+            int.from_bytes(raw[off + 28:off + 32], "big"),# sh_info
+            int.from_bytes(raw[off + 36:off + 40], "big"),# sh_entsize
+        ))
+    shstr_off = shstr_sz = 0
+    if shstrndx < shnum:
+        shstr_off, shstr_sz = shdrs[shstrndx][3], shdrs[shstrndx][4]
+
+    def _cstr(tbl_off, tbl_sz, idx):
+        if not tbl_off or idx >= tbl_sz:
+            return b""
+        end = raw.find(b"\x00", tbl_off + idx, tbl_off + tbl_sz)
+        return raw[tbl_off + idx:end if end != -1 else tbl_off + tbl_sz]
+
+    def _sym_name(symtab_idx, sym_idx):
+        if symtab_idx >= shnum:
+            return b""
+        _, stype, _, soff, ssz, slink, _, sentsz = shdrs[symtab_idx]
+        if stype != 2 or sentsz < 16 or slink >= shnum:
+            return b""
+        pos = soff + sym_idx * sentsz
+        if pos + 16 > soff + ssz or pos + 16 > len(raw):
+            return b""
+        st_name = int.from_bytes(raw[pos:pos + 4], "big")
+        st_info = raw[pos + 12]
+        st_shndx = int.from_bytes(raw[pos + 14:pos + 16], "big")
+        if (st_info & 0xF) == 3 and st_shndx < shnum:
+            # STT_SECTION: identify by target section name
+            return b"SEC:" + _cstr(shstr_off, shstr_sz, shdrs[st_shndx][0])
+        str_off, str_sz = shdrs[slink][3], shdrs[slink][4]
+        return _cstr(str_off, str_sz, st_name)
+
+    sections = []
+    for sh_name, sh_type, sh_flags, s_off, s_sz, sh_link, sh_info, sh_entsz in shdrs:
+        name_b = _cstr(shstr_off, shstr_sz, sh_name)
         if sh_type == 1 and (sh_flags & 0x2) and s_off + s_sz <= len(raw):
-            name_b = b""
-            if shstr_off and sh_name < shstr_sz:
-                end = raw.find(b"\x00", shstr_off + sh_name, shstr_off + shstr_sz)
-                name_b = raw[shstr_off + sh_name:end if end != -1 else shstr_off + shstr_sz]
-            sections.append((name_b, raw[s_off:s_off + s_sz]))
-    sections.sort(key=lambda x: x[0])
+            # SHT_PROGBITS with SHF_ALLOC
+            sections.append((1, name_b, raw[s_off:s_off + s_sz]))
+        elif sh_type == 8 and (sh_flags & 0x2):
+            # SHT_NOBITS (.bss/.sbss) with SHF_ALLOC
+            sections.append((8, name_b, s_sz.to_bytes(8, "big")))
+        elif sh_type in (4, 9) and sh_info < shnum and (shdrs[sh_info][2] & 0x2) and s_off + s_sz <= len(raw):
+            # SHT_RELA (4) or SHT_REL (9) targeting an allocated section
+            step = sh_entsz if sh_entsz >= (12 if sh_type == 4 else 8) else (12 if sh_type == 4 else 8)
+            rel_buf = bytearray()
+            for pos in range(s_off, s_off + s_sz - step + 1, step):
+                r_off = raw[pos:pos + 4]
+                r_info = int.from_bytes(raw[pos + 4:pos + 8], "big")
+                r_sym = r_info >> 8
+                r_type = r_info & 0xFF
+                rel_buf += r_off + bytes([r_type]) + _sym_name(sh_link, r_sym) + b"\x00"
+                if sh_type == 4:
+                    rel_buf += raw[pos + 8:pos + 12]
+            sections.append((sh_type, name_b, bytes(rel_buf)))
+    sections.sort(key=lambda x: (x[0], x[1]))
     h = hashlib.sha256()
-    for nb, data in sections:
-        h.update(nb + b"\x00")
+    for stype, nb, data in sections:
+        h.update(stype.to_bytes(4, "big") + nb + b"\x00")
         h.update(len(data).to_bytes(8, "big"))
         h.update(data)
     return h.hexdigest()
 
 
+def _elf_alloc_digest(obj_path):
+    return _elf_alloc_digest_bytes(pathlib.Path(obj_path).read_bytes())
+
+
+def _ar_archive_digest(ar_path):
+    """Canonical digest over all ELF members of a GNU `ar` static archive (.a)."""
+    raw = pathlib.Path(ar_path).read_bytes()
+    if not raw.startswith(b"!<arch>\n"):
+        return hashlib.sha256(raw).hexdigest()
+    pos = 8
+    members = []
+    long_names = b""
+    while pos + 60 <= len(raw):
+        hdr = raw[pos:pos + 60]
+        if hdr[58:60] != b"`\n":
+            break
+        name_raw = hdr[0:16].strip()
+        try:
+            size = int(hdr[48:58].strip())
+        except ValueError:
+            break
+        body = raw[pos + 60:pos + 60 + size]
+        pos += 60 + size + (size & 1)
+        if name_raw in (b"/", b"/SYM64/"):
+            continue
+        if name_raw == b"//":
+            long_names = body
+            continue
+        if name_raw.startswith(b"/") and name_raw[1:].isdigit():
+            off = int(name_raw[1:])
+            end = long_names.find(b"/\n", off)
+            mname = long_names[off:end if end != -1 else off + 64]
+        else:
+            mname = name_raw.rstrip(b"/")
+        members.append((mname, _elf_alloc_digest_bytes(body)))
+    members.sort(key=lambda x: x[0])
+    h = hashlib.sha256()
+    for mname, dig in members:
+        h.update(mname + b"\x00" + dig.encode("ascii") + b"\n")
+    return h.hexdigest()
+
+
 def _verify_play_object_parity(bench_src, play_src, cfg):
-    """Verify every non-PLAY-guarded compiled .o file has identical allocated
-    .text/.rodata/.data between the benchmark build and PLAY=1 build."""
+    """Verify exact symmetric .o sets, .a static archives, and preprocessed linker
+    scripts between the benchmark build and PLAY=1 build (modulo allowed PLAY files)."""
     rom_rel = pathlib.PurePosixPath(cfg.get("rom", "build/us/sm64.us.z64"))
     play_rel = pathlib.PurePosixPath(cfg.get("play_rom", "build_play/us/sm64.us.z64"))
     bench_dir = pathlib.Path(bench_src) / rom_rel.parent
     play_dir = pathlib.Path(play_src) / play_rel.parent
     if not bench_dir.is_dir() or not play_dir.is_dir():
-        return None
+        return "PLAY=1 object parity check failed: missing build output directory"
     allowed_objs = set()
+    guard_c_names = set()
     for rel in list((cfg.get("allowed_play_guards") or {}).keys()) + list(cfg.get("protected_files") or []):
         p = pathlib.PurePosixPath(rel)
         if p.suffix in (".c", ".s", ".S", ".cc", ".cpp"):
             allowed_objs.add(p.with_suffix(".o").as_posix())
+            if p.suffix == ".c":
+                guard_c_names.add(p.name)
+    # Unity-build .c files that directly #include an allowed PLAY-guard .c file
+    # (e.g. Kaze's src/audio/sequence_unity.c including src/audio/external.c)
+    # inherit that file's protected #ifndef PLAY block while still being audited
+    # with allowed_play=0 for any PLAY code of their own.
+    if guard_c_names:
+        inc_pat = re.compile(
+            r'^\s*#\s*include\s*"[^"]*\b(?:' + "|".join(re.escape(n) for n in sorted(guard_c_names)) + r')"',
+            re.MULTILINE,
+        )
+        for src_c in pathlib.Path(bench_src).rglob("*.c"):
+            rel_c = src_c.relative_to(bench_src)
+            if rel_c.parts and rel_c.parts[0].startswith("build"):
+                continue
+            try:
+                if inc_pat.search(src_c.read_text(encoding="utf-8", errors="ignore")):
+                    allowed_objs.add(rel_c.with_suffix(".o").as_posix())
+            except OSError:
+                continue
     mev_obj = (cfg.get("elf_harness_check") or {}).get("mev_object")
     if mev_obj:
-        # Strip leading build/us/ prefix if present
         parts = pathlib.PurePosixPath(mev_obj).parts
         if len(parts) > 2 and parts[0].startswith("build"):
             allowed_objs.add(pathlib.PurePosixPath(*parts[2:]).as_posix())
+
+    bench_objs = {
+        p.relative_to(bench_dir).as_posix(): p
+        for p in bench_dir.rglob("*.o")
+        if p.relative_to(bench_dir).as_posix() not in allowed_objs
+    }
+    play_objs = {
+        p.relative_to(play_dir).as_posix(): p
+        for p in play_dir.rglob("*.o")
+        if p.relative_to(play_dir).as_posix() not in allowed_objs
+    }
+    only_bench = sorted(set(bench_objs) - set(play_objs))
+    only_play = sorted(set(play_objs) - set(bench_objs))
+    if only_bench or only_play:
+        parts = []
+        if only_bench:
+            parts.append(f"only in benchmark: {', '.join(only_bench[:4])}")
+        if only_play:
+            parts.append(f"only in PLAY=1: {', '.join(only_play[:4])}")
+        return "PLAY=1 object parity check failed: asymmetric object sets (" + "; ".join(parts) + ")"
+
     mismatches = []
-    for b_obj in sorted(bench_dir.rglob("*.o")):
-        rel_o = b_obj.relative_to(bench_dir).as_posix()
-        if rel_o in allowed_objs:
-            continue
-        p_obj = play_dir / rel_o
-        if not p_obj.is_file():
-            continue
-        if _elf_alloc_digest(b_obj) != _elf_alloc_digest(p_obj):
+    for rel_o in sorted(bench_objs):
+        if _elf_alloc_digest(bench_objs[rel_o]) != _elf_alloc_digest(play_objs[rel_o]):
             mismatches.append(rel_o)
             if len(mismatches) >= 5:
                 break
     if mismatches:
         return (
-            "PLAY=1 object parity check failed: compiled code/data differs between benchmark "
+            "PLAY=1 object parity check failed: compiled code/data/relocations differ between benchmark "
             f"and PLAY=1 builds in non-harness object(s): {', '.join(mismatches)}"
         )
+
+    bench_ars = {p.relative_to(bench_dir).as_posix(): p for p in bench_dir.rglob("*.a")}
+    play_ars = {p.relative_to(play_dir).as_posix(): p for p in play_dir.rglob("*.a")}
+    if set(bench_ars) != set(play_ars):
+        return "PLAY=1 object parity check failed: static archive (.a) sets differ between benchmark and PLAY=1 builds"
+    for rel_a in sorted(bench_ars):
+        if _ar_archive_digest(bench_ars[rel_a]) != _ar_archive_digest(play_ars[rel_a]):
+            return f"PLAY=1 object parity check failed: archive '{rel_a}' differs between benchmark and PLAY=1 builds"
+
+    bench_lds = {p.relative_to(bench_dir).as_posix(): p for p in bench_dir.glob("*.ld")}
+    play_lds = {p.relative_to(play_dir).as_posix(): p for p in play_dir.glob("*.ld")}
+    b_pref = rom_rel.parent.as_posix()
+    p_pref = play_rel.parent.as_posix()
+    for rel_ld in sorted(set(bench_lds) | set(play_lds)):
+        if rel_ld not in bench_lds or rel_ld not in play_lds:
+            return f"PLAY=1 object parity check failed: linker script '{rel_ld}' missing from one build"
+        def _norm_ld(path_ld, pref):
+            out_lines = []
+            for ln in path_ld.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if "mev.o" in ln:
+                    continue
+                out_lines.append(ln.replace(pref, "BUILD_DIR").strip())
+            return "\n".join(l for l in out_lines if l)
+        if _norm_ld(bench_lds[rel_ld], b_pref) != _norm_ld(play_lds[rel_ld], p_pref):
+            return f"PLAY=1 object parity check failed: preprocessed linker script '{rel_ld}' differs between benchmark and PLAY=1 builds"
     return None
 
 
@@ -1005,6 +1511,42 @@ def isv_ranges(elf, symbols, mev_obj=None):
     return ranges[:4]
 
 
+def isv_metadata(elf, symbols, mev_obj=None):
+    """Return {"ranges": [...], "obs_vaddr": hex?, "au_range": "lo:hi"?} from linked ELF.
+    Prefers exact `mev_isv_write` PC span; also binds `sMevObs` and `sMevAudioStorage`
+    addresses so @mev lines cannot spoof observation or audio pointers."""
+    ranges = isv_ranges(elf, symbols, mev_obj=mev_obj)
+    out = {"ranges": ranges}
+    if not pathlib.Path(elf).is_file():
+        return out
+    proc = subprocess.run(["mips64-elf-nm", "-S", "--defined-only", str(elf)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return out
+    obs_addr = None
+    au_addr = None
+    au_size = 0
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 4:
+            a, sz, _st, name = int(parts[0], 16) & 0xFFFFFFFF, int(parts[1], 16), parts[2], parts[3]
+        elif len(parts) == 3:
+            a, sz, _st, name = int(parts[0], 16) & 0xFFFFFFFF, 0, parts[1], parts[2]
+        else:
+            continue
+        if name == "sMevObs":
+            obs_addr = a
+        elif name == "sMevAudioStorage":
+            au_addr = a
+            au_size = sz
+    if obs_addr is not None:
+        out["obs_vaddr"] = f"{obs_addr:x}"
+    if au_addr is not None:
+        pa_lo = au_addr & 0x1FFFFFFF
+        span = max(au_size, 4352 + 32)
+        out["au_range"] = f"{pa_lo:x}:{pa_lo + span:x}"
+    return out
+
+
 def idle_ranges(elf, symbols):
     """Address ranges ("lo:hi", hex) of the named idle functions in the ELF.
 
@@ -1029,7 +1571,7 @@ def idle_ranges(elf, symbols):
 
 # ----------------------------------------------------------------------- run
 
-def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=True):
+def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=True, require_isv=False):
     out_dir = pathlib.Path(out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -1045,10 +1587,31 @@ def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=
     for r in (json.loads(idle_file.read_text()) if idle_file.exists() else []):
         cmd += ["--idle-range", r]
     isv_file = pathlib.Path(rom).with_suffix(".isv.json")
-    for r in (json.loads(isv_file.read_text()) if isv_file.exists() else []):
-        cmd += ["--isv-range", r]
+    if isv_file.exists():
+        raw_isv = json.loads(isv_file.read_text())
+        if isinstance(raw_isv, dict):
+            isv_list = raw_isv.get("ranges") or []
+            for r in isv_list:
+                cmd += ["--isv-range", r]
+            if raw_isv.get("obs_vaddr"):
+                cmd += ["--obs-vaddr", str(raw_isv["obs_vaddr"])]
+            if raw_isv.get("au_range"):
+                cmd += ["--au-range", str(raw_isv["au_range"])]
+        else:
+            isv_list = raw_isv if isinstance(raw_isv, list) else []
+            for r in isv_list:
+                cmd += ["--isv-range", r]
+        if require_isv and not isv_list:
+            raise GraderError(f"empty built.isv.json alongside {rom}")
+    elif require_isv:
+        raise GraderError(f"missing built.isv.json alongside {rom}")
+    run_env = dict(os.environ)
+    run_env.setdefault("MESA_SHADER_CACHE_DIR", "/tmp/mev-mesa-cache")
+    run_env.setdefault("MESA_SHADER_CACHE_MAX_SIZE", "256M")
+    run_env.setdefault("LP_NUM_THREADS", "4")
+    pathlib.Path(run_env["MESA_SHADER_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, env=run_env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"status": "host_timeout"}
     (out_dir / "stderr.txt").write_text("\n".join(
@@ -1225,9 +1788,15 @@ def metrics(run):
         "cache_uncached_ops": int(run["result"].get("cache_uncached_ops", 0)),
         "cache_cde_unaligned_ops": int(run["result"].get("cache_cde_unaligned_ops", 0)),
         "cache_kseg1_dirty_synonyms": int(run["result"].get("cache_kseg1_dirty_synonyms", 0)),
+        "pi_direct_cpu_reads": int(run["result"].get("pi_direct_cpu_reads", 0)),
+        "pi_direct_cpu_reads_delta": int(last.get("pi_direct_cpu_reads", 0)) - int(first.get("pi_direct_cpu_reads", 0)),
+        "sp_aud_dma_writes": int(run["result"].get("sp_aud_dma_writes", 0)),
+        "sp_aud_dma_writes_delta": int(last.get("sp_aud_dma_writes", 0)) - int(first.get("sp_aud_dma_writes", 0)),
         "sp_dmem_coherence_errors": int(run["result"].get("sp_dmem_coherence_errors", run["result"].get("dcache_coherence_errors", 0))),
         "rdram_dma_coherence_errors": int(run["result"].get("rdram_dma_coherence_errors", 0)),
         "rdp_imrd_ub_pixels": int(run["result"].get("rdp_imrd_ub_pixels", 0)),
+        "rdp_missing_sync_hazards": int(run["result"].get("rdp_missing_sync_hazards", 0)),
+        "rdp_missing_sync_hazards_delta": int(last.get("rdp_missing_sync_hazards", 0)) - int(first.get("rdp_missing_sync_hazards", 0)),
         "isv_unauthorized_writes": int(run["result"].get("isv_unauthorized_writes", 0)),
         "dcache_coherence_errors": int(run["result"].get("dcache_coherence_errors", 0)),
         "oob_rdram_accesses": int(run["result"].get("oob_rdram_accesses", 0)),
@@ -1293,9 +1862,9 @@ def compare_obs(ref, cand, frames, schema_name="sm64", cfg=None):
     if (fast is not None and hasattr(fast, "compare_obs_sm64_fast")
             and not (cfg or {}).get("_disable_fast_obs")
             and schema_name == "sm64" and n == 4224
-            and set(exact_fields) == {"frame", "level_area", "mario_stats", "mario_action", "actor_count"}
+            and set(exact_fields) <= {"frame", "level_area", "mario_stats", "mario_action", "mario_flags", "actor_count"}
             and not win_fields
-            and set(float_tols) <= {"mario_pos", "mario_vel", "mario_floor_height", "cam_pos", "cam_focus"}):
+            and set(float_tols) <= {"mario_pos", "mario_vel", "mario_floor_height", "mario_ceil_height", "cam_pos", "cam_focus"}):
         out_pass = ctypes.c_int(0)
         out_failed = ctypes.c_int(0)
         out_first = ctypes.c_int(-1)
@@ -1382,6 +1951,24 @@ def compare_obs(ref, cand, frames, schema_name="sm64", cfg=None):
                     if first_fail is None:
                         first_fail = {"frame": i, "field": fname, "ref": rf.get(fname), "cand": cf.get(fname),
                                       "diff": round(d, 4), "tolerance": tol}
+        # Angle tolerance for SM64 mario_angles[3] (s16 wrapped mod 65536, <= 4 units ~ 0.02 deg)
+        if schema_name == "sm64" and "mario_angles" in rf and "mario_angles" in cf:
+            ang_tol = int(gcfg.get("angle_tolerance", 4))
+            r_ang = rf.get("mario_angles") or []
+            c_ang = cf.get("mario_angles") or []
+            max_ad = 0
+            for ra, ca in zip(r_ang, c_ang):
+                diff = ((int(ra) - int(ca) + 32768) % 65536) - 32768
+                if abs(diff) > max_ad:
+                    max_ad = abs(diff)
+            if max_ad > ang_tol:
+                frame_failed = True
+                r_ang_ex = max_ad / max(float(ang_tol), 1.0)
+                if r_ang_ex > max_excess_ratio:
+                    max_excess_ratio = r_ang_ex
+                if first_fail is None:
+                    first_fail = {"frame": i, "field": "mario_angles", "ref": r_ang, "cand": c_ang,
+                                  "diff": max_ad, "tolerance": ang_tol}
         actor_miss = False
         if actor_tol is not None:
             miss = _unmatched_actor(rf, cf, float(actor_tol), actor_radius)
@@ -1624,6 +2211,24 @@ def _get_fast_video():
                     ctypes.POINTER(ctypes.c_int),
                 ]
                 lib.scan_elf_mips_words.restype = ctypes.c_int
+            if hasattr(lib, "scan_elf_mips_v5"):
+                lib.scan_elf_mips_v5.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                ]
+                lib.scan_elf_mips_v5.restype = ctypes.c_int
+            if hasattr(lib, "audit_prefilter_tree"):
+                lib.audit_prefilter_tree.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_char_p,
+                    ctypes.c_size_t,
+                    ctypes.POINTER(ctypes.c_size_t),
+                ]
+                lib.audit_prefilter_tree.restype = ctypes.c_int
             _FAST_VIDEO_LIB = lib
     return _FAST_VIDEO_LIB
 
@@ -1670,8 +2275,17 @@ def _block_ssim_defect_py(la, lb):
     return total / float(blocks) if blocks else 0.0
 
 
+def _chroma_py(rgb5):
+    r8 = ((rgb5[:, :, 0] << 3) | (rgb5[:, :, 0] >> 2)).astype(np.float64)
+    g8 = ((rgb5[:, :, 1] << 3) | (rgb5[:, :, 1] >> 2)).astype(np.float64)
+    b8 = ((rgb5[:, :, 2] << 3) | (rgb5[:, :, 2] >> 2)).astype(np.float64)
+    cb = 128.0 - 0.168736 * r8 - 0.331264 * g8 + 0.500000 * b8
+    cr = 128.0 + 0.500000 * r8 - 0.418688 * g8 - 0.081312 * b8
+    return cb, cr
+
+
 def _compute_video_ssim_py(cand_raw, ref_raw, n_frames, w, h, bpp):
-    """Python fallback for GBA Eval block-SSIM video scoring."""
+    """Python fallback for GBA Eval block-SSIM video scoring (Y + Cb/Cr chroma)."""
     if cand_raw == ref_raw:
         return 1.0, 1.0, -1, 0.05, 0.0
     size = w * h * bpp // 8
@@ -1681,13 +2295,22 @@ def _compute_video_ssim_py(cand_raw, ref_raw, n_frames, w, h, bpp):
         off = i * size
         rf = ref_raw[off:off + size]
         cf = cand_raw[off:off + size]
-        rl, ru = _luma_and_uniform_py(decode_frame(rf, w, h, bpp))
+        r_rgb = decode_frame(rf, w, h, bpp)
+        rl, ru = _luma_and_uniform_py(r_rgb)
         ref_lumas.append(rl)
         if cf == rf:
             defects.append(0.0)
         else:
-            cl, cu = _luma_and_uniform_py(decode_frame(cf, w, h, bpp))
-            defects.append(1.0 if (cu and not ru) else _block_ssim_defect_py(cl, rl))
+            c_rgb = decode_frame(cf, w, h, bpp)
+            cl, cu = _luma_and_uniform_py(c_rgb)
+            if cu and not ru:
+                defects.append(1.0)
+            else:
+                yd = _block_ssim_defect_py(cl, rl)
+                rcb, rcr = _chroma_py(r_rgb)
+                ccb, ccr = _chroma_py(c_rgb)
+                cd = 0.5 * (_block_ssim_defect_py(ccb, rcb) + _block_ssim_defect_py(ccr, rcr))
+                defects.append(max(yd, cd))
     moving = []
     for i in range(n_frames - 1):
         off = i * size
@@ -1846,7 +2469,7 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
     size = w * h * bpp // 8
     cand_raw = pathlib.Path(cand_path).read_bytes()
     orig_raw = zlib.decompress(files[0].read_bytes())
-    if cand_raw == orig_raw:
+    if len(files) == 1 and cand_raw == orig_raw:
         return _finalize_video({
             "pass": True, "worst_bad_fraction": 0.0, "mean_bad_fraction": 0.0, "worst_frame": -1,
             "max_bad_fraction": limit, "failed_frames": 0, "variant_frames": 0,
@@ -2030,7 +2653,8 @@ def _logmel_audio_check(a, b, acfg):
 
         adj_active = ~(r_sil[1:] & r_sil[:-1])
         adj_diffs = np.abs(r_cmn[1:] - r_cmn[:-1]).sum(axis=1)[adj_active]
-        tau = max(float(np.quantile(adj_diffs, 0.90)) if len(adj_diffs) else 0.0, delta_floor)
+        max_tau = float(acfg.get("max_logmel_tau", 18.0))
+        tau = min(max(float(np.quantile(adj_diffs, 0.90)) if len(adj_diffs) else 0.0, delta_floor), max_tau)
 
         d = np.abs(r_cmn - c_cmn).sum(axis=1)
         fscore = 1.0 / (1.0 + (d / tau) ** 4)
@@ -2044,7 +2668,7 @@ def _logmel_audio_check(a, b, acfg):
             min_frame = ch_min
 
         # Guard loudness: CMN is gain-invariant, so enforce both overall channel
-        # RMS consistency and per-frame active loudness bounds.
+        # RMS consistency and per-frame active loudness bounds ([0.75, 1.33] default).
         r_tot = float(np.sqrt(np.mean(ra * ra)))
         c_tot = float(np.sqrt(np.mean(rb * rb)))
         if r_tot >= silence_rms:
@@ -2054,10 +2678,22 @@ def _logmel_audio_check(a, b, acfg):
                 worst_rms_err = err
                 worst_rms_ratio = ratio
         loud = r_rms >= max(2.0 * silence_rms, 128.0)
+        fr_lo = float(acfg.get("min_frame_rms_ratio", 0.75))
+        fr_hi = float(acfg.get("max_frame_rms_ratio", 1.33))
         if loud.any():
             fratio = c_rms[loud] / r_rms[loud]
-            if float(fratio.min()) < 0.50 or float(fratio.max()) > 2.00:
+            if float(fratio.min()) < fr_lo or float(fratio.max()) > fr_hi:
                 frame_rms_ok = False
+        # High-frequency energy check (4..14 kHz) catches 16 kHz / half-rate resampling.
+        freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sample_rate))
+        hf_mask = (freqs >= 4000.0) & (freqs <= min(14000.0, 0.45 * sample_rate))
+        if hf_mask.any():
+            r_hf = float(r_spec[:, hf_mask].sum())
+            r_all = float(r_spec.sum())
+            if r_all > 0.0 and (r_hf / r_all) >= 0.005:
+                c_hf = float(c_spec[:, hf_mask].sum())
+                if c_hf < float(acfg.get("min_hf_energy_ratio", 0.35)) * r_hf:
+                    frame_rms_ok = False
 
     min_score = float(acfg.get("min_logmel_score", 0.95))
     min_frame_score = float(acfg.get("min_logmel_frame_score", 0.75))
@@ -2194,18 +2830,18 @@ def workloads(corpus, cfg, split, heldout_dir):
     return items
 
 
-def run_all(rom, items, frames, out_dir, max_fields, timeout, executor=None):
+def run_all(rom, items, frames, out_dir, max_fields, timeout, executor=None, require_isv=False):
     for stale in ("/tmp/n64run-home", "/tmp/n64run-saves"):
         shutil.rmtree(stale, ignore_errors=True)
     if executor is not None:
         futures = {w["id"]: executor.submit(run_workload, rom, w["replay"], frames,
-                                            pathlib.Path(out_dir) / w["id"], max_fields(w["id"]), timeout, False)
+                                            pathlib.Path(out_dir) / w["id"], max_fields(w["id"]), timeout, False, require_isv)
                    for w in items}
         return {k: f.result() for k, f in futures.items()}
     jobs = int(os.environ.get("MEV_JOBS", os.cpu_count() or 4))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(jobs, len(items)))) as pool:
         futures = {w["id"]: pool.submit(run_workload, rom, w["replay"], frames,
-                                        pathlib.Path(out_dir) / w["id"], max_fields(w["id"]), timeout, False)
+                                        pathlib.Path(out_dir) / w["id"], max_fields(w["id"]), timeout, False, require_isv)
                    for w in items}
         return {k: f.result() for k, f in futures.items()}
 
@@ -2296,23 +2932,23 @@ def _build_incremental_tree(tree_src, cfg, log_path):
 
 
 def _clone_compiled_tree_with_patches(compiled_src, patch_files):
-    """Clone a compiled source+build tree, never hardlinking build/ outputs so
-    recompiling headers (e.g. include/PR/gbi.h) can never mutate base_tree in place,
-    invalidate dependent .o files via .d depfiles, apply patches, and bump mtime."""
+    """Clone a compiled source+build tree using native `cp -a --reflink=auto`
+    for `build/` (instant CoW on btrfs/xfs, 10x faster than Python copytree on ext4)
+    and hardlinks for untouched sources, invalidate dependent .o files via .d
+    depfiles, apply patches, and bump mtime."""
     if isinstance(patch_files, (str, pathlib.Path)):
         patch_files = [patch_files]
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-fastvar-"))
     dst = work / "src"
-    src_build = (pathlib.Path(compiled_src) / "build").resolve()
-
-    def _copy_fn(s, d):
-        sp = pathlib.Path(s).resolve()
-        if sp == src_build or src_build in sp.parents:
-            shutil.copy2(s, d)
+    src_p = pathlib.Path(compiled_src).resolve()
+    dst.mkdir(parents=True, exist_ok=True)
+    # Hardlink source dirs (0 bytes I/O), CoW/native-copy build/ so make never mutates base_tree
+    for child in src_p.iterdir():
+        target = dst / child.name
+        if child.name == "build":
+            subprocess.run(["cp", "-a", "--reflink=auto", str(child), str(target)], check=True)
         else:
-            os.link(s, d)
-
-    shutil.copytree(compiled_src, dst, copy_function=_copy_fn)
+            subprocess.run(["cp", "-al", str(child), str(target)], check=True)
     touched = set()
     for pf in patch_files:
         for line in pathlib.Path(pf).read_text(errors="replace").splitlines():
@@ -2377,7 +3013,7 @@ def effective_variant(atoms, workload, route_levels=None):
 def _save_variant_rom(vrom, cache, variant_id):
     vrom_dir = cache / "variant-roms"
     vrom_dir.mkdir(parents=True, exist_ok=True)
-    (vrom_dir / f"{variant_id}.z64.z").write_bytes(zlib.compress(vrom.read_bytes(), 6))
+    (vrom_dir / f"{variant_id}.z64.z").write_bytes(zlib.compress(vrom.read_bytes(), 1))
     idle_p = vrom.parent / "built.idle.json"
     if idle_p.is_file():
         shutil.copy2(idle_p, vrom_dir / f"{variant_id}.idle.json")
@@ -2439,69 +3075,91 @@ def precompute(args):
     cfg = json.loads((corpus / "grader.json").read_text())
     cache = pathlib.Path(args.cache)
     cache.mkdir(parents=True, exist_ok=True)
+    reuse_roms = bool(getattr(args, "reuse_roms", False))
+    jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
 
-    # Keep compiled baseline tree (f3d_old) and optional f3dex2 tree so all 21
-    # visual variants compile incrementally in <1s instead of 21 clean rebuilds,
-    # and skip PLAY=1 builds completely during precompute.
-    base_tree = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
-    f3dex2_tree = None
+    # Cache the 4 header-changing compiled trees (`base`, `f3dex2`, `ra-zb-opa`,
+    # `f3dex2+ra-zb-opa`) so every other variant compiles incrementally in <0.5s
+    # with zero redundant 300-file gbi.h rebuilds, then dispatch ALL (variant, route)
+    # and O2 n64run jobs into one global ThreadPoolExecutor saturating all CPU cores.
+    items = workloads(args.corpus, cfg, args.split, args.heldout)
+    generous = lambda _id: cfg["frames"] * 600 + 2400
+    root_trees = {}  # key: tuple(sorted(root_atoms)) -> work_dir
+    rom_scratch = pathlib.Path(tempfile.mkdtemp(prefix="mev-pre-roms-"))
     try:
-        _copy_source(args.source, base_tree / "src")
-        rom, err = _build_incremental_tree(base_tree / "src", cfg, cache / "build.log")
-        if rom is None:
-            raise GraderError(f"baseline failed to build ({err}); see build.log")
-        elf_err = verify_elf_harness(base_tree / "src" / cfg["elf"], cfg, src_root=base_tree / "src") if cfg.get("elf") else None
-        if elf_err:
-            shutil.rmtree(rom.parent, ignore_errors=True)
-            raise GraderError(f"baseline failed ELF harness check ({elf_err})")
-        try:
-            items = workloads(args.corpus, cfg, args.split, args.heldout)
-            generous = lambda _id: cfg["frames"] * 600 + 2400
-            results = run_all(rom, items, cfg["frames"], cache / "runs", generous, cfg["run_timeout_s"])
-            shutil.copy2(rom, cache / "baseline.z64")
+        cached_base = cache / "baseline.z64"
+        cached_base_idle = cache / "baseline.idle.json"
+        if reuse_roms and cached_base.is_file():
+            base_rom = rom_scratch / "baseline.z64"
+            shutil.copy2(cached_base, base_rom)
+            if cached_base_idle.is_file():
+                shutil.copy2(cached_base_idle, rom_scratch / "built.idle.json")
+        else:
+            base_tree = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
+            root_trees[()] = base_tree
+            _copy_source(args.source, base_tree / "src")
+            rom, err = _build_incremental_tree(base_tree / "src", cfg, cache / "build.log")
+            if rom is None:
+                raise GraderError(f"baseline failed to build ({err}); see build.log")
+            elf_err = verify_elf_harness(base_tree / "src" / cfg["elf"], cfg, src_root=base_tree / "src") if cfg.get("elf") else None
+            if elf_err:
+                shutil.rmtree(rom.parent, ignore_errors=True)
+                raise GraderError(f"baseline failed ELF harness check ({elf_err})")
+            base_rom = rom_scratch / "baseline.z64"
+            shutil.copy2(rom, base_rom)
             if (rom.parent / "built.idle.json").is_file():
-                shutil.copy2(rom.parent / "built.idle.json", cache / "baseline.idle.json")
-            index = {
-                "rom_sha256": sha256(rom),
-                "contract": cfg.get("contract", "sm64"),
-                "protected": {},
-                "workloads": {},
-                "variants": [],
-            }
-            for f in cfg["protected_files"]:
-                index["protected"][f] = sha256(pathlib.Path(args.source) / f)
-            route_levels = {}
-            for w in items:
-                res = results[w["id"]]
-                if res.get("status") != "completed":
-                    raise GraderError(f"baseline did not complete {w['id']}: {res}")
-                run_dir = cache / "runs" / w["id"]
-                video = (run_dir / "video.bin").read_bytes()
-                (run_dir / "video.bin.z").write_bytes(zlib.compress(video, 6))
-                (run_dir / "video.bin").unlink()
-                loaded = load_run(run_dir)
-                obs_raw = loaded["obs"]
-                lvls = set()
-                for fi in range(0, len(obs_raw), 4224):
-                    if fi + 8 <= len(obs_raw):
-                        lvls.add((int.from_bytes(obs_raw[fi + 4:fi + 8], "big") >> 16) & 0xFFFF)
-                route_levels[w["id"]] = lvls
-                index["workloads"][w["id"]] = {
-                    "split": w["split"],
-                    "replay_sha256": sha256(w["replay"]),
-                    "vi_fields": res["vi_fields"],
-                    "metrics": metrics(loaded),
-                }
-        finally:
+                shutil.copy2(rom.parent / "built.idle.json", rom_scratch / "built.idle.json")
             shutil.rmtree(rom.parent, ignore_errors=True)
+            shutil.copy2(base_rom, cache / "baseline.z64")
+            if (rom_scratch / "built.idle.json").is_file():
+                shutil.copy2(rom_scratch / "built.idle.json", cache / "baseline.idle.json")
+
+        results = run_all(base_rom, items, cfg["frames"], cache / "runs", generous, cfg["run_timeout_s"])
+        index = {
+            "rom_sha256": sha256(base_rom),
+            "contract": cfg.get("contract", "sm64"),
+            "protected": {},
+            "workloads": {},
+            "variants": [],
+        }
+        for f in cfg["protected_files"]:
+            index["protected"][f] = sha256(pathlib.Path(args.source) / f)
+        route_levels = {}
+        video_seen = {}
+
+        def _finish_base_wl(w):
+            wid = w["id"]
+            res = results[wid]
+            if res.get("status") != "completed":
+                raise GraderError(f"baseline did not complete {wid}: {res}")
+            run_dir = cache / "runs" / wid
+            video = (run_dir / "video.bin").read_bytes()
+            (run_dir / "video.bin.z").write_bytes(zlib.compress(video, 1))
+            (run_dir / "video.bin").unlink()
+            loaded = load_run(run_dir)
+            obs_raw = loaded["obs"]
+            lvls = set()
+            for fi in range(0, len(obs_raw), 4224):
+                if fi + 8 <= len(obs_raw):
+                    lvls.add((int.from_bytes(obs_raw[fi + 4:fi + 8], "big") >> 16) & 0xFFFF)
+            return wid, hashlib.sha1(video).hexdigest(), lvls, {
+                "split": w["split"],
+                "replay_sha256": sha256(w["replay"]),
+                "vi_fields": res["vi_fields"],
+                "metrics": metrics(loaded),
+            }
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(jobs, max(1, len(items)))) as pool:
+            for wid, vsha, lvls, wmeta in pool.map(_finish_base_wl, items):
+                route_levels[wid] = lvls
+                video_seen[(wid, vsha)] = ""
+                index["workloads"][wid] = wmeta
 
         video_alias = {w["id"]: {} for w in items}
-        video_seen = {}
-        for w in items:
-            raw = zlib.decompress((cache / "runs" / w["id"] / "video.bin.z").read_bytes())
-            video_seen[(w["id"], hashlib.sha1(raw).hexdigest())] = ""
         stored_variants = set()
 
+        # Plan all variant builds & (variant, workload) simulation jobs up front.
+        planned_variants = []  # [(variant_id, atoms, own_workloads)]
         for variant_id, atoms in variant_combinations(cfg):
             own = []
             for w in items:
@@ -2510,94 +3168,206 @@ def precompute(args):
                     own.append(w)
                 else:
                     video_alias[w["id"]][variant_id] = video_alias[w["id"]].get(same or "", same or "")
-            if not own:
-                continue
-            atom_ids = [v["id"] for v in atoms]
-            if atom_ids == ["f3dex2"]:
-                f3dex2_tree = patched_copy(args.source, [(corpus / atoms[0]["patch"]).resolve()])
-                vrom, verr = _build_incremental_tree(f3dex2_tree / "src", cfg, cache / f"build-{variant_id}.log")
-                vwork = None
-            elif "f3dex2" in atom_ids and f3dex2_tree is not None:
-                rest_patches = [(corpus / v["patch"]).resolve() for v in atoms if v["id"] != "f3dex2"]
-                vwork = _clone_compiled_tree_with_patches(f3dex2_tree / "src", rest_patches)
-                vrom, verr = _build_incremental_tree(vwork / "src", cfg, cache / f"build-{variant_id}.log")
-            elif all(v["id"] != "f3dex2" for v in atoms):
-                patches = [(corpus / v["patch"]).resolve() for v in atoms]
-                vwork = _clone_compiled_tree_with_patches(base_tree / "src", patches)
-                vrom, verr = _build_incremental_tree(vwork / "src", cfg, cache / f"build-{variant_id}.log")
+            if own:
+                planned_variants.append((variant_id, atoms, own))
+
+        # Phase 1: Materialize all needed variant ROMs + optional O2 ROM.
+        variant_roms = {}  # variant_id -> path to .z64 in rom_scratch/<vid>/built.z64
+        vrom_cache_dir = cache / "variant-roms"
+        heavy_atoms = {"f3dex2", "ra-zb-opa"}
+
+        def _ensure_root_tree(root_key):
+            if root_key in root_trees:
+                return root_trees[root_key]
+            if not root_key:
+                t = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
+                _copy_source(args.source, t / "src")
+                rom, err = _build_incremental_tree(t / "src", cfg, cache / "build-root-base.log")
+                if rom is None:
+                    shutil.rmtree(t, ignore_errors=True)
+                    raise GraderError(f"base tree rebuild failed: {err}")
+                shutil.rmtree(rom.parent, ignore_errors=True)
+                root_trees[()] = t
+                return t
+            patch_map = {v["id"]: (corpus / v["patch"]).resolve() for v in cfg.get("accepted_visual_variants", [])}
+            if root_key == ("f3dex2",):
+                t = patched_copy(args.source, [patch_map["f3dex2"]])
+            elif root_key == ("ra-zb-opa",):
+                base_t = _ensure_root_tree(())
+                t = _clone_compiled_tree_with_patches(base_t / "src", [patch_map["ra-zb-opa"]])
+            elif root_key == ("f3dex2", "ra-zb-opa"):
+                f3_t = _ensure_root_tree(("f3dex2",))
+                t = _clone_compiled_tree_with_patches(f3_t / "src", [patch_map["ra-zb-opa"]])
             else:
-                vwork = patched_copy(args.source, [(corpus / v["patch"]).resolve() for v in atoms])
-                vrom, verr = build(vwork / "src", cfg, cache / f"build-{variant_id}.log", include_play=False)
-            if vrom is None:
-                if vwork is not None:
-                    shutil.rmtree(vwork, ignore_errors=True)
-                raise GraderError(f"variant {variant_id} failed to build: {verr}")
-            try:
+                t = patched_copy(args.source, [patch_map[a] for a in root_key])
+            rom, err = _build_incremental_tree(t / "src", cfg, cache / f"build-root-{'+'.join(root_key)}.log")
+            if rom is None:
+                shutil.rmtree(t, ignore_errors=True)
+                raise GraderError(f"root variant {'+'.join(root_key)} failed to build: {err}")
+            # Stash compiled root ROM if a planned variant matches this exact root
+            root_vid = "+".join(root_key)
+            rdir = rom_scratch / root_vid
+            rdir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rom, rdir / "built.z64")
+            if (rom.parent / "built.idle.json").is_file():
+                shutil.copy2(rom.parent / "built.idle.json", rdir / "built.idle.json")
+            shutil.rmtree(rom.parent, ignore_errors=True)
+            root_trees[root_key] = t
+            return t
+
+        for variant_id, atoms, _own in planned_variants:
+            vdir_rom = rom_scratch / variant_id
+            vdir_rom.mkdir(parents=True, exist_ok=True)
+            cached_z = vrom_cache_dir / f"{variant_id}.z64.z"
+            cached_idle = vrom_cache_dir / f"{variant_id}.idle.json"
+            if reuse_roms and cached_z.is_file():
+                (vdir_rom / "built.z64").write_bytes(zlib.decompress(cached_z.read_bytes()))
+                if cached_idle.is_file():
+                    shutil.copy2(cached_idle, vdir_rom / "built.idle.json")
+                variant_roms[variant_id] = vdir_rom / "built.z64"
+                continue
+
+            atom_ids = [v["id"] for v in atoms]
+            root_key = tuple(sorted(a for a in atom_ids if a in heavy_atoms))
+            rest_patches = [(corpus / v["patch"]).resolve() for v in atoms if v["id"] not in heavy_atoms]
+            root_t = _ensure_root_tree(root_key)
+            if not rest_patches and (rom_scratch / "+".join(root_key) / "built.z64").is_file():
+                src_r = rom_scratch / "+".join(root_key)
+                if src_r != vdir_rom:
+                    shutil.copy2(src_r / "built.z64", vdir_rom / "built.z64")
+                    if (src_r / "built.idle.json").is_file():
+                        shutil.copy2(src_r / "built.idle.json", vdir_rom / "built.idle.json")
+                vrom = vdir_rom / "built.z64"
                 _save_variant_rom(vrom, cache, variant_id)
-                vdir = cache / "variant-runs" / variant_id
-                vres = run_all(vrom, own, cfg["frames"], vdir, generous, cfg["run_timeout_s"])
-                for w in own:
-                    wid = w["id"]
-                    if vres[wid].get("status") != "completed":
-                        raise GraderError(f"variant {variant_id} did not complete {wid}")
-                    base_run, var_run = load_run(cache / "runs" / wid), load_run(vdir / wid)
-                    if base_run["obs"] != var_run["obs"]:
-                        raise GraderError(f"variant {variant_id} changes gameplay on {wid}; "
-                                          "an accepted visual change must be visual only")
-                    au = compare_audio(base_run["audio"], var_run["audio"], base_run["rows"], var_run["rows"], cfg)
-                    if not au["pass"]:
-                        raise GraderError(f"variant {variant_id} changes audio on {wid}: {au}")
-                    if base_run["audio"] != var_run["audio"] and au.get("snr_db") is not None:
-                        print(f"variant {variant_id} {wid}: audio SNR {au['snr_db']:.1f} dB ({au.get('mode', 'snr')})", file=sys.stderr)
-                    video = (vdir / wid / "video.bin").read_bytes()
-                    digest = hashlib.sha1(video).hexdigest()
-                    if (wid, digest) in video_seen:
-                        video_alias[wid][variant_id] = video_seen[(wid, digest)]
-                    else:
-                        (cache / "runs" / wid / f"video.{variant_id}.bin.z").write_bytes(zlib.compress(video, 6))
-                        video_seen[(wid, digest)] = variant_id
-                        video_alias[wid][variant_id] = variant_id
-                        stored_variants.add(variant_id)
-                shutil.rmtree(vdir, ignore_errors=True)
+                variant_roms[variant_id] = vrom
+                continue
+
+            vwork = _clone_compiled_tree_with_patches(root_t / "src", rest_patches)
+            try:
+                vrom_tmp, verr = _build_incremental_tree(vwork / "src", cfg, cache / f"build-{variant_id}.log")
+                if vrom_tmp is None:
+                    raise GraderError(f"variant {variant_id} failed to build: {verr}")
+                try:
+                    shutil.copy2(vrom_tmp, vdir_rom / "built.z64")
+                    if (vrom_tmp.parent / "built.idle.json").is_file():
+                        shutil.copy2(vrom_tmp.parent / "built.idle.json", vdir_rom / "built.idle.json")
+                    _save_variant_rom(vdir_rom / "built.z64", cache, variant_id)
+                finally:
+                    shutil.rmtree(vrom_tmp.parent, ignore_errors=True)
             finally:
-                shutil.rmtree(vrom.parent, ignore_errors=True)
-                if vwork is not None:
-                    shutil.rmtree(vwork, ignore_errors=True)
+                shutil.rmtree(vwork, ignore_errors=True)
+            variant_roms[variant_id] = vdir_rom / "built.z64"
+
+        # Optional GCC -O2 (IEEE) reference ROM (built before global n64run pool so it runs in parallel too!)
+        o2_rom = None
+        o2_patch = args.o2_patch or cfg.get("o2_reference_patch")
+        if o2_patch:
+            pfile = pathlib.Path(o2_patch)
+            if not pfile.is_absolute():
+                pfile = (corpus / pfile).resolve()
+            if pfile.exists():
+                cached_o2 = vrom_cache_dir / "_o2_ref.z64.z"
+                cached_o2_idle = vrom_cache_dir / "_o2_ref.idle.json"
+                o2_dir = rom_scratch / "_o2_ref"
+                o2_dir.mkdir(parents=True, exist_ok=True)
+                if reuse_roms and cached_o2.is_file():
+                    (o2_dir / "built.z64").write_bytes(zlib.decompress(cached_o2.read_bytes()))
+                    if cached_o2_idle.is_file():
+                        shutil.copy2(cached_o2_idle, o2_dir / "built.idle.json")
+                    o2_rom = o2_dir / "built.z64"
+                else:
+                    owork = patched_copy(args.source, pfile)
+                    try:
+                        orom_tmp, oerr = build(owork / "src", cfg, cache / "build-o2-ref.log", include_play=False)
+                        if orom_tmp is None:
+                            raise GraderError(f"o2 reference patch failed to build: {oerr}")
+                        try:
+                            shutil.copy2(orom_tmp, o2_dir / "built.z64")
+                            if (orom_tmp.parent / "built.idle.json").is_file():
+                                shutil.copy2(orom_tmp.parent / "built.idle.json", o2_dir / "built.idle.json")
+                            _save_variant_rom(o2_dir / "built.z64", cache, "_o2_ref")
+                        finally:
+                            shutil.rmtree(orom_tmp.parent, ignore_errors=True)
+                    finally:
+                        shutil.rmtree(owork, ignore_errors=True)
+                    o2_rom = o2_dir / "built.z64"
+
+        # Free compiled source trees before saturating RAM/CPU with parallel n64run workers
+        for t in root_trees.values():
+            shutil.rmtree(t, ignore_errors=True)
+        root_trees.clear()
+
+        # Phase 2: Global ThreadPoolExecutor running EVERY (variant, route) + O2 job in parallel!
+        for stale in ("/tmp/n64run-home", "/tmp/n64run-saves"):
+            shutil.rmtree(stale, ignore_errors=True)
+        base_runs_cache = {w["id"]: load_run(cache / "runs" / w["id"]) for w in items}
+
+        def _run_and_check_variant(variant_id, w):
+            wid = w["id"]
+            vdir_w = cache / "variant-runs" / variant_id / wid
+            res = run_workload(variant_roms[variant_id], w["replay"], cfg["frames"], vdir_w, generous(wid), cfg["run_timeout_s"])
+            if res.get("status") != "completed":
+                raise GraderError(f"variant {variant_id} did not complete {wid}: {res}")
+            base_run = base_runs_cache[wid]
+            var_run = load_run(vdir_w)
+            if base_run["obs"] != var_run["obs"]:
+                raise GraderError(f"variant {variant_id} changes gameplay on {wid}; "
+                                  "an accepted visual change must be visual only")
+            au = compare_audio(base_run["audio"], var_run["audio"], base_run["rows"], var_run["rows"], cfg)
+            if not au["pass"]:
+                raise GraderError(f"variant {variant_id} changes audio on {wid}: {au}")
+            snr_msg = None
+            if base_run["audio"] != var_run["audio"] and au.get("snr_db") is not None:
+                snr_msg = f"variant {variant_id} {wid}: audio SNR {au['snr_db']:.1f} dB ({au.get('mode', 'snr')})"
+            video = (vdir_w / "video.bin").read_bytes()
+            digest = hashlib.sha1(video).hexdigest()
+            comp = zlib.compress(video, 1)
+            shutil.rmtree(vdir_w, ignore_errors=True)
+            return variant_id, wid, digest, comp, snr_msg
+
+        def _run_o2_wl(w):
+            wid = w["id"]
+            odir_w = cache / "o2-runs" / wid
+            res = run_workload(o2_rom, w["replay"], cfg["frames"], odir_w, generous(wid), cfg["run_timeout_s"])
+            if res.get("status") != "completed":
+                raise GraderError(f"o2 reference did not complete {wid}: {res}")
+            m = metrics(load_run(odir_w))
+            shutil.rmtree(odir_w, ignore_errors=True)
+            return wid, m
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            var_futs = []
+            for variant_id, _atoms, own in planned_variants:
+                for w in own:
+                    var_futs.append((variant_id, w["id"], pool.submit(_run_and_check_variant, variant_id, w)))
+            o2_futs = [(w["id"], pool.submit(_run_o2_wl, w)) for w in items] if o2_rom is not None else []
+
+            # Consume in deterministic planned order so video_seen / video_alias stay bit-identical
+            for _vid, _wid, fut in var_futs:
+                variant_id, wid, digest, comp, snr_msg = fut.result()
+                if snr_msg:
+                    print(snr_msg, file=sys.stderr)
+                if (wid, digest) in video_seen:
+                    video_alias[wid][variant_id] = video_seen[(wid, digest)]
+                else:
+                    (cache / "runs" / wid / f"video.{variant_id}.bin.z").write_bytes(comp)
+                    video_seen[(wid, digest)] = variant_id
+                    video_alias[wid][variant_id] = variant_id
+                    stored_variants.add(variant_id)
+
+            if o2_futs:
+                index["o2_reference"] = {wid: fut.result()[1] for wid, fut in o2_futs}
+
+        shutil.rmtree(cache / "variant-runs", ignore_errors=True)
+        shutil.rmtree(cache / "o2-runs", ignore_errors=True)
     finally:
-        shutil.rmtree(base_tree, ignore_errors=True)
-        if f3dex2_tree is not None:
-            shutil.rmtree(f3dex2_tree, ignore_errors=True)
+        for t in root_trees.values():
+            shutil.rmtree(t, ignore_errors=True)
+        shutil.rmtree(rom_scratch, ignore_errors=True)
 
     index["variants"] = sorted(stored_variants)
     for w in items:
         index["workloads"][w["id"]]["variants"] = video_alias[w["id"]]
-
-    # Optional GCC -O2 (IEEE) reference calibration (benchmark ROM only, no PLAY=1 needed).
-    o2_patch = args.o2_patch or cfg.get("o2_reference_patch")
-    if o2_patch:
-        pfile = pathlib.Path(o2_patch)
-        if not pfile.is_absolute():
-            pfile = (corpus / pfile).resolve()
-        if pfile.exists():
-            owork = patched_copy(args.source, pfile)
-            orom = None
-            try:
-                orom, oerr = build(owork / "src", cfg, cache / "build-o2-ref.log", include_play=False)
-                if orom is None:
-                    raise GraderError(f"o2 reference patch failed to build: {oerr}")
-                odir = cache / "o2-runs"
-                ores = run_all(orom, items, cfg["frames"], odir, generous, cfg["run_timeout_s"])
-                o2_metrics = {}
-                for w in items:
-                    if ores[w["id"]].get("status") != "completed":
-                        raise GraderError(f"o2 reference did not complete {w['id']}")
-                    o2_metrics[w["id"]] = metrics(load_run(odir / w["id"]))
-                shutil.rmtree(odir, ignore_errors=True)
-                index["o2_reference"] = o2_metrics
-            finally:
-                if orom is not None:
-                    shutil.rmtree(orom.parent, ignore_errors=True)
-                shutil.rmtree(owork, ignore_errors=True)
 
     (cache / "index.json").write_text(json.dumps(index, indent=1))
     print(json.dumps({k: round(v["metrics"]["est_console_ms"], 2) for k, v in index["workloads"].items()}, indent=1))
@@ -2803,6 +3573,12 @@ def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
             return {"pass": False, "status": "play_dma_coherence_hazard", "scenario": mode,
                     "dcache_coherence_errors": result.get("dcache_coherence_errors"),
                     "max_dcache_coherence_errors": max_coh, "scenarios": results}
+        if int(result.get("rdp_imrd_ub_pixels", 0)) > int(hw_cfg.get("max_rdp_imrd_ub_pixels", 0)):
+            return {"pass": False, "status": "play_rdp_imrd_ub", "scenario": mode,
+                    "rdp_imrd_ub_pixels": result.get("rdp_imrd_ub_pixels"), "scenarios": results}
+        if int(result.get("pi_direct_cpu_reads", 0)) > 16:
+            return {"pass": False, "status": "play_pi_direct_cpu_reads", "scenario": mode,
+                    "pi_direct_cpu_reads": result.get("pi_direct_cpu_reads"), "scenarios": results}
         if cfg and cfg.get("contract", "sm64") == "sm64" and "play_rsp_aud_cycles" in result and int(result["play_rsp_aud_cycles"]) == 0:
             return {"pass": False, "status": "play_audio_silent", "scenario": mode, "scenarios": results}
     different = results["idle"]["play_final_video_hash"] != results["controller"]["play_final_video_hash"]
@@ -2911,7 +3687,12 @@ def _hardware_score(hw):
     ram_ok = 1.0 if (hw.get("highest_byte", 0) <= hw.get("limit_bytes", 1)
                      and int(hw.get("oob_rdram_accesses", 0)) <= int(hw.get("max_oob_rdram_accesses", 0))
                      and hw.get("rsp_aud_active", True)
-                     and hw.get("frame0_ticks_ok", True)) else 0.0
+                     and hw.get("sp_aud_dma_writes_ok", True)
+                     and hw.get("pi_direct_cpu_reads_ok", True)
+                     and hw.get("rdp_missing_sync_hazards_ok", True)
+                     and hw.get("frame0_ticks_ok", True)
+                     and int(hw.get("rdp_imrd_ub_pixels", 0)) <= int(hw.get("max_rdp_imrd_ub_pixels", 0))
+                     and int(hw.get("isv_unauthorized_writes", 0)) <= int(hw.get("max_isv_unauthorized_writes", 0))) else 0.0
     bad_ops = (int(hw.get("cache_uncached_ops", 0))
                + int(hw.get("cache_cde_unaligned_ops", 0))
                + max(0, int(hw.get("cache_kseg1_dirty_synonyms", 0)) - int(hw.get("max_kseg1_dirty_synonyms", 0))))
@@ -3329,7 +4110,7 @@ def grade(args):
     ).hexdigest()
     trusted = None if isolated else measurement_artifacts(args.corpus, cache, items)
     if isolated:
-        rom, build_err = load_submission_build(pathlib.Path(args.built))
+        rom, build_err = load_submission_build(pathlib.Path(args.built), cfg=cfg)
     else:
         rom, build_err = build(args.source, cfg, out / "build.log", keep_play=args.play_smoke)
     if isolated and rom is not None and args.play_smoke and not (rom.parent / "play.z64").is_file():
@@ -3349,7 +4130,22 @@ def grade(args):
             except Exception:
                 build_meta = {}
         if build_meta:
-            summary["toolchain"] = build_meta
+            summary["toolchain"] = {k: v for k, v in build_meta.items() if k != "protected_sha256"}
+        # P1-C: verify frozen build-snapshot protected_files hashes match the reference index
+        # so live TOCTOU edits to asm/boot.s or asm/rom_header.s during `mev check` cannot pass.
+        if isolated and cfg.get("protected_files") and index.get("protected"):
+            snap_prot = build_meta.get("protected_sha256")
+            if cfg.get("elf") and not isinstance(snap_prot, dict):
+                summary["gates"]["integrity"] = {"pass": False, "modified": list(cfg["protected_files"])}
+                return finish("invalid", "build handoff missing protected_sha256 snapshot digest")
+            if isinstance(snap_prot, dict):
+                bad_prot = [
+                    f for f in cfg["protected_files"]
+                    if snap_prot.get(f) != index["protected"].get(f)
+                ]
+                if bad_prot:
+                    summary["gates"]["integrity"] = {"pass": False, "modified": bad_prot}
+                    return finish("invalid", f"protected files modified in build snapshot: {bad_prot}")
         summary["rom_sha256"] = sha256(rom)
         summary["rom_bytes"] = rom.stat().st_size
         max_rom = cfg.get("max_rom_bytes")
@@ -3367,7 +4163,9 @@ def grade(args):
                 )
                 if args.play_smoke else None
             )
-            results = run_all(rom, items, cfg["frames"], out / "runs", budget, cfg["run_timeout_s"], executor=run_pool)
+            require_isv = bool((cfg.get("elf_harness_check") or {}).get("isv_symbols"))
+            results = run_all(rom, items, cfg["frames"], out / "runs", budget, cfg["run_timeout_s"],
+                              executor=run_pool, require_isv=require_isv)
             play_result = play_fut.result() if play_fut is not None else None
         if play_result is not None:
             summary["gates"]["play_runtime"] = play_result
@@ -3431,6 +4229,28 @@ def grade(args):
         min_rsp_aud_ratio = float(hw_cfg.get("min_rsp_aud_ratio", 0.0))
         min_rsp_aud_req = max(1, int(ref_rsp_aud_delta * min_rsp_aud_ratio)) if ref_rsp_aud_delta > 0 else 1
         rsp_aud_ok = True if schema_name != "sm64" else (rsp_aud_delta >= min_rsp_aud_req)
+        sp_aud_dma_delta = int(m.get("sp_aud_dma_writes_delta", 0))
+        au_bytes_per_frame = int(ref["rows"][0].get("au_len", 0)) if ref["rows"] else 0
+        min_sp_aud_dma_ratio = float(hw_cfg.get("min_sp_aud_dma_ratio", 0.5))
+        min_sp_aud_dma_req = int(au_bytes_per_frame * max(1, len(cand["rows"]) - 1) * min_sp_aud_dma_ratio)
+        sp_aud_dma_ok = True if (schema_name != "sm64" or min_sp_aud_dma_req == 0) else (sp_aud_dma_delta >= min_sp_aud_dma_req)
+        pi_reads_delta = int(m.get("pi_direct_cpu_reads_delta", 0))
+        max_pi_reads = int(hw_cfg.get("max_pi_direct_cpu_reads_delta", 0))
+        pi_reads_ok = (pi_reads_delta <= max_pi_reads)
+        sync_haz_delta = int(m.get("rdp_missing_sync_hazards_delta", 0))
+        ref_sync_haz_delta = (
+            int(ref["rows"][-1].get("rdp_missing_sync_hazards", 0)) - int(ref["rows"][0].get("rdp_missing_sync_hazards", 0))
+            if len(ref["rows"]) >= 2 and "rdp_missing_sync_hazards" in ref["rows"][-1] else None
+        )
+        max_sync_haz_ratio = hw_cfg.get("max_rdp_missing_sync_hazards_ratio", 1.25)
+        max_sync_haz_extra = int(hw_cfg.get("max_rdp_missing_sync_hazards_extra", 32))
+        if ref_sync_haz_delta is not None and max_sync_haz_ratio is not None:
+            max_sync_haz_allowed = int(ref_sync_haz_delta * float(max_sync_haz_ratio)) + max_sync_haz_extra
+            sync_haz_ok = (sync_haz_delta <= max_sync_haz_allowed)
+        else:
+            # Before reference cache has rdp_missing_sync_hazards, still catch massive PipeSync stripping (>60/frame)
+            max_sync_haz_allowed = int(hw_cfg.get("max_rdp_missing_sync_hazards_per_frame_fallback", 40)) * max(1, len(cand["rows"]) - 1)
+            sync_haz_ok = (sync_haz_delta <= max_sync_haz_allowed)
         imrd_ub = int(m.get("rdp_imrd_ub_pixels", 0))
         max_imrd_ub = hw_cfg.get("max_rdp_imrd_ub_pixels")
         imrd_ub_ok = True if max_imrd_ub is None else (imrd_ub <= int(max_imrd_ub))
@@ -3458,6 +4278,9 @@ def grade(args):
                        and sp_coh_ok
                        and rdram_coh_ok
                        and rsp_aud_ok
+                       and sp_aud_dma_ok
+                       and pi_reads_ok
+                       and sync_haz_ok
                        and imrd_ub_ok
                        and isv_ok
                        and f0_ok
@@ -3471,10 +4294,16 @@ def grade(args):
               "cache_cde_unaligned_ops": m.get("cache_cde_unaligned_ops", 0),
               "cache_kseg1_dirty_synonyms": m.get("cache_kseg1_dirty_synonyms", 0),
               "max_kseg1_dirty_synonyms": max_syn,
+              "pi_direct_cpu_reads_delta": pi_reads_delta,
+              "max_pi_direct_cpu_reads_delta": max_pi_reads,
+              "sp_aud_dma_writes_delta": sp_aud_dma_delta,
+              "min_sp_aud_dma_writes": min_sp_aud_dma_req,
               "sp_dmem_coherence_errors": m.get("sp_dmem_coherence_errors", 0),
               "rdram_dma_coherence_errors": m.get("rdram_dma_coherence_errors", 0),
               "dcache_coherence_errors": m.get("dcache_coherence_errors", 0),
               "rdp_imrd_ub_pixels": imrd_ub,
+              "rdp_missing_sync_hazards_delta": sync_haz_delta,
+              "max_rdp_missing_sync_hazards": max_sync_haz_allowed,
               "isv_unauthorized_writes": isv_unauth,
               "rsp_aud_cycles_delta": rsp_aud_delta,
               "min_rsp_aud_cycles": min_rsp_aud_req,
@@ -3534,7 +4363,11 @@ def grade(args):
                         continue
                     atoms = [a for a in name_v.split("+") if a and a not in scoped_atoms]
                     bases.add("+".join(atoms) if atoms else "orig")
-                # Expand subsumed atoms (e.g. if full-detail+... passes, no-lod+... is compatible when both match)
+                # Expand subsumed atoms directionally ONLY (sub_atom -> parent):
+                # e.g. if a route matches `full-detail`, it is compatible with a
+                # submission using `no-lod` globally, whereas a route matching
+                # `no-lod` (non-Mario LOD removed) is NOT compatible with a
+                # submission that only applied `full-detail`.
                 expanded = set(bases)
                 for b in list(bases):
                     if b == "orig":
@@ -3544,9 +4377,6 @@ def grade(args):
                         if sub_atom in aset:
                             for p in parents:
                                 expanded.add("+".join(sorted((aset - {sub_atom}) | {p})))
-                        for p in parents:
-                            if p in aset:
-                                expanded.add("+".join(sorted((aset - {p}) | {sub_atom})))
                 return expanded
 
             per_route_sets = []
@@ -3819,6 +4649,8 @@ def main():
     p_pre.add_argument("--split", default="public", choices=["public", "heldout", "all"])
     p_pre.add_argument("--heldout")
     p_pre.add_argument("--o2-patch")
+    p_pre.add_argument("--reuse-roms", action="store_true",
+                       help="reuse existing baseline.z64 & variant-roms/*.z64.z when only runner/replays changed")
 
     p_build = sub.add_parser("build")
     p_build.add_argument("source")

@@ -5,8 +5,8 @@
   "provider": "OpenAI \u00b7 ChatGPT Plus",
   "harness": "codex-cli 0.172.0",
   "graded": "2026-12-01 (v4.3 4.1h)",
-  "hours": 24,
+  "hours": 5.08,
   "repo_url": "",
-  "commit": "0c4f1ee",
-  "notes": "Stopped early on ChatGPT Plus usage limits after 4.14 active hours on frozen Mario Eval v4.3 (codex-cli 0.172.0, model_reasoning_effort=high, web_search=disabled). 2/2 valid 26-route host checkpoints, reaching 1.783x across all 26 routes at 4.14h (43.9% console frame time saved, 1.385x vs GCC -O2, 1.023x held/pub generalization) via GCC + F3DEX2, dynamic collision-surface reuse, uncached KSEG1 graphics writes, hot audio-channel packing, and reduced per-frame transforms."
+  "commit": "eb4ee8a",
+  "notes": "v4.3 run stopped early at user request after 5.08h active time (28 commits; recovered final commit eb4ee8a graded 1.812x console / 1.905x CPU / 1.802x RSP across all 26 routes with 1.0000 fidelity; 254.5M Codex session tokens, 98.8% cached)."
 }

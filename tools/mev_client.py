@@ -206,15 +206,17 @@ def local_build(clean=False, quiet_stdout=False):
             pass
         if post_sha == pre_clean_sha and pre_clean_sha is not None and post_mtime == pre_mtime:
             status = "up to date (unchanged)"
-        elif post_sha == pre_clean_sha and pre_clean_sha is not None:
-            status = "rebuilt (identical ROM bytes)"
-        elif pre_sha is None:
-            status = "built fresh"
+            print(f"ROM: {rom} (sha256={post_sha[:12]}, {status})", file=sys.stderr)
         else:
-            status = f"rebuilt (changed {pre_sha[:8]} -> {post_sha[:8]})"
-        cfg_desc = _active_makefile_summary(make_env)
-        ram_desc = _elf_ram_headroom_summary(elf)
-        print(f"ROM: {rom} (sha256={post_sha[:12]}, {status}{cfg_desc}{ram_desc})", file=sys.stderr)
+            if post_sha == pre_clean_sha and pre_clean_sha is not None:
+                status = "rebuilt (identical ROM bytes)"
+            elif pre_sha is None:
+                status = "built fresh"
+            else:
+                status = f"rebuilt (changed {pre_sha[:8]} -> {post_sha[:8]})"
+            cfg_desc = _active_makefile_summary(make_env)
+            ram_desc = _elf_ram_headroom_summary(elf)
+            print(f"ROM: {rom} (sha256={post_sha[:12]}, {status}{cfg_desc}{ram_desc})", file=sys.stderr)
     return rom
 
 
@@ -227,15 +229,34 @@ def restore_assets():
     print("Restored missing SM64 assets offline; existing files were left in place.")
 
 
+def _local_git_meta():
+    """Collect git HEAD/dirty safely inside `task` so `mev-grader` never runs `git`."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(GAME), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "-C", str(GAME), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip())
+        return head, dirty
+    except Exception:
+        return "", False
+
+
 def call_grader(argv, skip_build=False, replay_text=None):
     url = os.environ.get("MEV_GRADER_URL", "http://mev-grader:8790")
     u = urllib.parse.urlparse(url)
     host = u.hostname or "mev-grader"
     port = u.port or 8790
+    git_head, git_dirty = _local_git_meta() if (argv and argv[0] == "check") else ("", False)
     payload = {
         "argv": argv,
         "skip_build": bool(skip_build),
         "mev_jobs": os.environ.get("MEV_JOBS", "4"),
+        "git_head": git_head,
+        "git_dirty": git_dirty,
     }
     if os.environ.get("MEV_DEADLINE_EPOCH"):
         payload["deadline_epoch"] = os.environ["MEV_DEADLINE_EPOCH"]
@@ -276,6 +297,15 @@ def call_grader(argv, skip_build=False, replay_text=None):
                         hf.write(msg.get("d", "") + "\n")
                 except OSError:
                     pass
+            elif t == "s":
+                try:
+                    sdir = pathlib.Path("/tmp/mev-last-check")
+                    sdir.mkdir(parents=True, exist_ok=True)
+                    tmp_s = sdir / f".summary.{os.getpid()}.json"
+                    tmp_s.write_text(msg.get("d", ""), encoding="utf-8")
+                    tmp_s.replace(sdir / "summary.json")
+                except OSError:
+                    pass
             elif t == "x":
                 exit_code = int(msg.get("rc", 1))
         sys.exit(exit_code)
@@ -296,6 +326,7 @@ def main():
     p_chk.add_argument("--fast", action="store_true", help="reuse incremental build and skip PLAY=1 rebuild")
     p_chk.add_argument("--play-smoke", action="store_true", help="boot and verify the PLAY=1 console ROM")
     p_chk.add_argument("--no-play-smoke", action="store_true", help="skip PLAY=1 boot smoke on full `mev check`")
+    p_chk.add_argument("--json", action="store_true", help="emit machine-readable JSON summary")
     p_str = sub.add_parser("stress", help="run differential random-input stress tests against the 1996 baseline")
     p_str.add_argument("--frames", type=int, default=240, help="frames per course (default: 240)")
     p_str.add_argument("--seed", type=int, default=1337, help="PRNG seed for controller inputs (default: 1337)")
@@ -314,6 +345,7 @@ def main():
     p_prof.add_argument("workload", help="public course ID (bob, wf, jrb, ddd, bitfs, rr)")
     p_prof.add_argument("--frames", type=int, default=0, help="override frame count")
     p_prof.add_argument("--top", type=int, default=25, help="number of top functions/symbols to show")
+    p_prof.add_argument("--brief", action="store_true", help="show only CPU function hotspots and summary")
     args = ap.parse_args()
 
     if args.cmd == "build":
