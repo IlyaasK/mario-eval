@@ -7,7 +7,7 @@
 #   ./scripts/precompute.sh [--heldout DIR] [--cache DIR] [--force]
 set -euo pipefail
 main() {
-  local REPO HELDOUT="" CACHE="cache/sm64-reference" FORCE=0
+  local REPO HELDOUT="" CACHE="cache/sm64-reference" FORCE=0 VARIANT_MODE=""
   REPO=$(cd "$(dirname "$0")/.." && pwd)
   cd "$REPO"
   while [ $# -gt 0 ]; do
@@ -19,7 +19,9 @@ main() {
       --heldout) HELDOUT=$(realpath "$2"); shift 2 ;;
       --cache) CACHE="$2"; shift 2 ;;
       --force) FORCE=1; shift ;;
-      *) echo "usage: $0 [--heldout DIR] [--cache DIR] [--force]" >&2; exit 2 ;;
+      --eager-variants) VARIANT_MODE="--eager-variants"; shift ;;
+      --lazy-variants) VARIANT_MODE="--lazy-variants"; shift ;;
+      *) echo "usage: $0 [--heldout DIR] [--cache DIR] [--force] [--eager-variants|--lazy-variants]" >&2; exit 2 ;;
     esac
   done
 
@@ -60,6 +62,13 @@ main() {
   if [ -n "$HELDOUT" ]; then
     MOUNTS+=(-v "$HELDOUT":/heldout:ro)
     ARGS=(--split all --heldout /heldout)
+    if [ "$CACHE_DIR" != "$REPO/cache/sm64-reference" ] && [ -f "$REPO/cache/sm64-reference/index.json" ]; then
+      MOUNTS+=(-v "$REPO/cache/sm64-reference":/public_ref:ro)
+      ARGS+=(--seed-public-cache /public_ref)
+    fi
+  fi
+  if [ -n "$VARIANT_MODE" ]; then
+    ARGS+=("$VARIANT_MODE")
   fi
 
   # Preserve compiled ROMs if only runner/replays changed; otherwise wipe cleanly

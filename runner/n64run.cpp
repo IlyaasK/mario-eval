@@ -55,6 +55,7 @@ struct Options {
   bool hasAuRange = false;
   u32 auLo = 0, auHi = 0;
   bool metricsOnly = false;
+  bool fastJit = false;
 };
 
 auto parsePad(const std::string& line) -> Pad {
@@ -445,6 +446,9 @@ auto nall::main(Arguments arguments) -> void {
   if(arguments.take("--metrics-only")) {
     opt.metricsOnly = true;
   }
+  if(arguments.take("--fast-jit")) {
+    opt.fastJit = true;
+  }
   if(arguments.size() > 0) {
     std::string extra(arguments[0]);
     fprintf(stderr, "unrecognized argument: %s\n", extra.c_str());
@@ -493,7 +497,7 @@ auto nall::main(Arguments arguments) -> void {
   N64::option("Supersampling", false);
   N64::option("Homebrew Mode", true);
   N64::option("Deterministic Entropy", true);
-  N64::option("Recompiler", false);
+  N64::option("Recompiler", opt.fastJit);
   N64::option("Expansion Pak", false);
 
   if(!N64::load(runner.root, "[Nintendo] Nintendo 64 (NTSC)")) { fprintf(stderr, "core load failed\n"); exit(3); }

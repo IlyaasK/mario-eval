@@ -299,6 +299,23 @@ def test_positive_calibrations_pass_static_audit():
     print("PASS: positive calibrations (r1, r4, r10, r11) pass v5 static audit with 0 false rejects")
 
 
+def test_variant_base_set_and_consistency():
+    """Verify directional subsumed_by projection + cross-route intersection + order normalization."""
+    assert grade._variant_base_set(["ra-zb-opa+f3dex2"], CFG) == {"f3dex2+ra-zb-opa"}
+    assert grade._variant_base_set(["full-detail+rr-statics"], CFG) == {"full-detail", "no-lod"}
+    # Route A passes `full-detail` (`subsumed_by: [no-lod]`); Route B passes `no-lod` -> consistent via `no-lod`.
+    assert grade._intersect_base_variants([
+        {"passing_variants": ["full-detail"]},
+        {"passing_variants": ["no-lod"]},
+    ], CFG) == {"no-lod"}
+    # Route A passes `no-lod`; Route B ONLY passes `orig` -> inconsistent (empty set).
+    assert grade._intersect_base_variants([
+        {"passing_variants": ["no-lod"]},
+        {"passing_variants": ["orig"]},
+    ], CFG) == set()
+    print("PASS: directional subsumed_by & variant consistency helpers verified")
+
+
 def main():
     test_clean_baseline_passes_audit()
     test_all_patches_apply_cleanly()
@@ -309,6 +326,7 @@ def main():
     test_p0_7_symmetric_play_object_parity()
     test_redteam_be6a732c_regressions()
     test_positive_calibrations_pass_static_audit()
+    test_variant_base_set_and_consistency()
     test_spec_parity_script()
     print("\nALL MARIO-EVAL v5 STATIC & NEGATIVE-CONTROL TESTS PASSED!")
 

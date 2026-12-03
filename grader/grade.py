@@ -24,6 +24,7 @@ reward; rerun).
 import argparse
 import concurrent.futures
 import ctypes
+import fcntl
 import functools
 import hashlib
 import json
@@ -196,7 +197,7 @@ def _verify_rom_matches_elf(rom_path, elf_path):
     return None
 
 
-def build(src, cfg, log_path, keep_play=False, include_play=True):
+def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None):
     """Build in scratch, retaining only the benchmark ROM, idle/ISV ranges and optional PLAY ROM."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-build-"))
     out_rom = work / "built.z64"
@@ -231,7 +232,7 @@ def build(src, cfg, log_path, keep_play=False, include_play=True):
         }
         home.mkdir(exist_ok=True)
         tmp.mkdir(exist_ok=True)
-        jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
+        jobs = max(1, int(make_jobs if make_jobs is not None else (os.environ.get("MEV_JOBS") or os.cpu_count() or 4)))
         base_cmd = cfg.get("build_cmd", ["make"])
         play_cmd = cfg.get("play_build_cmd") if include_play else None
 
@@ -1571,7 +1572,7 @@ def idle_ranges(elf, symbols):
 
 # ----------------------------------------------------------------------- run
 
-def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=True, require_isv=False):
+def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=True, require_isv=False, fast_jit=False, metrics_only=False):
     out_dir = pathlib.Path(out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -1583,6 +1584,10 @@ def run_workload(rom, replay, frames, out_dir, max_fields, timeout, clear_stale=
             shutil.rmtree(stale, ignore_errors=True)
     cmd = ["n64run", "--rom", str(rom), "--replay", str(replay), "--out", str(out_dir),
            "--frames", str(frames), "--max-fields", str(max_fields)]
+    if fast_jit:
+        cmd += ["--fast-jit"]
+    if metrics_only:
+        cmd += ["--metrics-only"]
     idle_file = pathlib.Path(rom).with_suffix(".idle.json")
     for r in (json.loads(idle_file.read_text()) if idle_file.exists() else []):
         cmd += ["--idle-range", r]
@@ -2328,7 +2333,7 @@ def _compute_video_ssim_py(cand_raw, ref_raw, n_frames, w, h, bpp):
     return mean_score, worst_score, worst_frame, tau, worst_defect
 
 
-def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_threads=None):
+def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_threads=None, extra_ref_dirs=None):
     """Every frame of a workload must match, within tolerance, one consistent
     reference video — either the unmodified baseline ("orig") or a single
     accepted visual variant combination across all frames of the workload
@@ -2353,7 +2358,18 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
     min_ssim = vcfg.get("min_ssim_score")
     min_ssim_frame = vcfg.get("min_ssim_frame_score")
     ref_names = ["orig"] + sorted(set(variants.values()) - {""})
-    files = [ref_dir / "video.bin.z"] + [ref_dir / f"video.{v}.bin.z" for v in ref_names[1:]]
+
+    def _resolve_var_path(v):
+        p = ref_dir / f"video.{v}.bin.z"
+        if p.is_file():
+            return p
+        for d in (extra_ref_dirs or ()):
+            ep = pathlib.Path(d) / f"video.{v}.bin.z"
+            if ep.is_file():
+                return ep
+        return p
+
+    files = [ref_dir / "video.bin.z"] + [_resolve_var_path(v) for v in ref_names[1:]]
 
     def _finalize_video(res):
         ok = bool(res["pass"])
@@ -2905,7 +2921,7 @@ def variant_combinations(cfg):
     return out
 
 
-def _build_incremental_tree(tree_src, cfg, log_path):
+def _build_incremental_tree(tree_src, cfg, log_path, make_jobs=None):
     """Build in-place inside an already-copied scratch tree (preserving build/
     object files for sub-second incremental variant builds during precompute)."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-incbuild-"))
@@ -2913,7 +2929,7 @@ def _build_incremental_tree(tree_src, cfg, log_path):
     home, tmp = work / "home", work / "tmp"
     home.mkdir(exist_ok=True)
     tmp.mkdir(exist_ok=True)
-    jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
+    jobs = max(1, int(make_jobs if make_jobs is not None else (os.environ.get("MEV_JOBS") or os.cpu_count() or 4)))
     base_cmd = cfg.get("build_cmd", ["make"])
     cmd = [base_cmd[0], f"-j{jobs}", *base_cmd[1:]] if base_cmd[0] == "make" else list(base_cmd)
     rc, out, timed_out = _run_build(cmd, tree_src, home, tmp, cfg["build_timeout_s"])
@@ -2977,17 +2993,18 @@ def _clone_compiled_tree_with_patches(compiled_src, patch_files):
             if bp.is_file():
                 if bp.suffix in (".z64", ".elf", ".map", ".ld", ".bin", ".mio0") or bp.stem in touched_stems:
                     bp.unlink(missing_ok=True)
-    future_t = time.time() + 5.0
     for pf in patch_files:
         proc = subprocess.run(["patch", "-s", "-p1", "--no-backup-if-mismatch", "-i", str(pf)],
                               cwd=dst, capture_output=True, text=True)
         if proc.returncode != 0:
             shutil.rmtree(work, ignore_errors=True)
             raise GraderError(f"patch {pf} does not apply: {proc.stdout}{proc.stderr}")
+    touch_t = time.time()
     for rel in touched:
         p = dst / rel
         if p.is_file():
-            os.utime(p, (future_t, future_t))
+            os.utime(p, (touch_t, touch_t))
+    time.sleep(0.01)
     return work
 
 
@@ -3070,42 +3087,165 @@ def build_variant_roms(args):
     print(f"built {built_count} accepted variant ROMs in {cache / 'variant-roms'}")
 
 
+def _run_and_compress_variant(variant_id, variant_rom, w, base_run, cfg, max_fields, timeout, out_run_dir, fast_jit=True):
+    """Run an accepted visual variant ROM (with optional --fast-jit), verify its
+    gameplay observations and audio match baseline, and return compressed video bytes."""
+    wid = w["id"]
+    res = run_workload(variant_rom, w["replay"], cfg["frames"], out_run_dir, max_fields, timeout,
+                       clear_stale=False, fast_jit=fast_jit)
+    if res.get("status") != "completed":
+        raise GraderError(f"variant {variant_id} did not complete {wid}: {res}")
+    var_run = load_run(out_run_dir)
+    if base_run["obs"] != var_run["obs"]:
+        raise GraderError(f"variant {variant_id} changes gameplay on {wid}; "
+                          "an accepted visual change must be visual only")
+    au = compare_audio(base_run["audio"], var_run["audio"], base_run["rows"], var_run["rows"], cfg)
+    if not au["pass"]:
+        raise GraderError(f"variant {variant_id} changes audio on {wid}: {au}")
+    snr_msg = None
+    if base_run["audio"] != var_run["audio"] and au.get("snr_db") is not None:
+        snr_msg = f"variant {variant_id} {wid}: audio SNR {au['snr_db']:.1f} dB ({au.get('mode', 'snr')})"
+    video = (out_run_dir / "video.bin").read_bytes()
+    digest = hashlib.sha1(video).hexdigest()
+    comp = zlib.compress(video, 1)
+    shutil.rmtree(out_run_dir, ignore_errors=True)
+    return variant_id, wid, digest, comp, snr_msg
+
+
+def _ensure_lazy_variant(cache, dst_dir, w, variant_id, base_run, cfg, max_fields, timeout):
+    """Materialize a missing reference video.<variant_id>.bin.z on demand from
+    <cache>/variant-roms/<variant_id>.z64.z under --fast-jit, atomically under file lock."""
+    dst_dir = pathlib.Path(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    target = dst_dir / f"video.{variant_id}.bin.z"
+    if target.is_file():
+        return target
+    vrom_z = pathlib.Path(cache) / "variant-roms" / f"{variant_id}.z64.z"
+    if not vrom_z.is_file():
+        raise GraderError(f"missing prebuilt variant ROM for lazy variant '{variant_id}': {vrom_z}")
+    lock_path = dst_dir / f".lock.{variant_id}"
+    with open(lock_path, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            if target.is_file():
+                return target
+            scratch = pathlib.Path(tempfile.mkdtemp(prefix=f"mev-lazy-{variant_id}-", dir=str(dst_dir)))
+            try:
+                rom_p = scratch / "built.z64"
+                rom_p.write_bytes(zlib.decompress(vrom_z.read_bytes()))
+                vrom_idle = vrom_z.with_suffix("").with_suffix(".idle.json")
+                if vrom_idle.is_file():
+                    shutil.copy2(vrom_idle, scratch / "built.idle.json")
+                _vid, _wid, _dig, comp, _snr = _run_and_compress_variant(
+                    variant_id, rom_p, w, base_run, cfg, max_fields, timeout,
+                    scratch / "run", fast_jit=True,
+                )
+                tmp_out = scratch / f"video.{variant_id}.bin.z.tmp"
+                tmp_out.write_bytes(comp)
+                os.replace(tmp_out, target)
+                return target
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def _variant_base_set(pv_list, cfg):
+    """Project passing variant names onto global base atoms with directional subsumed_by."""
+    scoped_atoms = {v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")}
+    subsumed_by = {v["id"]: set(v.get("subsumed_by") or []) for v in cfg.get("accepted_visual_variants", [])}
+    bases = set()
+    for name_v in pv_list:
+        if name_v == "orig":
+            bases.add("orig")
+            continue
+        atoms = [a for a in name_v.split("+") if a and a not in scoped_atoms]
+        bases.add("+".join(sorted(atoms)) if atoms else "orig")
+    expanded = set(bases)
+    for b in list(bases):
+        if b == "orig":
+            continue
+        aset = set(b.split("+"))
+        for sub_atom, parents in subsumed_by.items():
+            if sub_atom in aset:
+                for p in parents:
+                    expanded.add("+".join(sorted((aset - {sub_atom}) | {p})))
+    return expanded
+
+
+def _intersect_base_variants(vid_results, cfg):
+    """Compute cross-route intersection of passing base variants (empty set if inconsistent)."""
+    per_route_sets = []
+    for vres in vid_results:
+        pvs = vres.get("passing_variants")
+        if not pvs:
+            mv = vres.get("matched_variant")
+            pvs = [mv] if mv else []
+        if not pvs:
+            return set()
+        per_route_sets.append(_variant_base_set(pvs, cfg))
+    return set.intersection(*per_route_sets) if per_route_sets else set()
+
+
 def precompute(args):
     corpus = pathlib.Path(args.corpus)
     cfg = json.loads((corpus / "grader.json").read_text())
     cache = pathlib.Path(args.cache)
     cache.mkdir(parents=True, exist_ok=True)
     reuse_roms = bool(getattr(args, "reuse_roms", False))
+    eager_flag = bool(getattr(args, "eager_variants", False))
+    lazy_flag = bool(getattr(args, "lazy_variants", False))
+    lazy_variants = False if eager_flag else (True if lazy_flag else (args.split in ("heldout", "all")))
+    seed_pub_raw = getattr(args, "seed_public_cache", None)
+    seed_pub_dir = pathlib.Path(seed_pub_raw) if seed_pub_raw else None
     jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
 
     # Cache the 4 header-changing compiled trees (`base`, `f3dex2`, `ra-zb-opa`,
-    # `f3dex2+ra-zb-opa`) so every other variant compiles incrementally in <0.5s
-    # with zero redundant 300-file gbi.h rebuilds, then dispatch ALL (variant, route)
-    # and O2 n64run jobs into one global ThreadPoolExecutor saturating all CPU cores.
+    # `f3dex2+ra-zb-opa`), run baseline + O2 (--metrics-only) in one global pool,
+    # compile variant ROMs in parallel, and capture reference variant videos via
+    # `--fast-jit` (upfront for `public`, or lazily on-demand for `heldout`/`all`).
     items = workloads(args.corpus, cfg, args.split, args.heldout)
     generous = lambda _id: cfg["frames"] * 600 + 2400
     root_trees = {}  # key: tuple(sorted(root_atoms)) -> work_dir
     rom_scratch = pathlib.Path(tempfile.mkdtemp(prefix="mev-pre-roms-"))
+    vrom_cache_dir = cache / "variant-roms"
+    patch_map = {v["id"]: (corpus / v["patch"]).resolve() for v in cfg.get("accepted_visual_variants", [])}
+    o2_patch = getattr(args, "o2_patch", None) or cfg.get("o2_reference_patch")
+    o2_pfile = None
+    if o2_patch:
+        cand_o2 = pathlib.Path(o2_patch)
+        if not cand_o2.is_absolute():
+            cand_o2 = (corpus / cand_o2).resolve()
+        if cand_o2.exists():
+            o2_pfile = cand_o2
+
     try:
         cached_base = cache / "baseline.z64"
         cached_base_idle = cache / "baseline.idle.json"
-        if reuse_roms and cached_base.is_file():
-            base_rom = rom_scratch / "baseline.z64"
-            shutil.copy2(cached_base, base_rom)
-            if cached_base_idle.is_file():
-                shutil.copy2(cached_base_idle, rom_scratch / "baseline.idle.json")
-        else:
+        need_base_build = not (reuse_roms and cached_base.is_file())
+        cached_o2 = vrom_cache_dir / "_o2_ref.z64.z"
+        cached_o2_idle = vrom_cache_dir / "_o2_ref.idle.json"
+        need_o2_build = o2_pfile is not None and not (reuse_roms and cached_o2.is_file())
+        need_f3_root = (not reuse_roms) and ("f3dex2" in patch_map)
+
+        init_tasks = sum((1 if need_base_build else 0, 1 if need_o2_build else 0, 1 if need_f3_root else 0))
+        init_make_jobs = max(2, jobs // max(1, init_tasks)) if init_tasks else jobs
+
+        base_rom = rom_scratch / "baseline.z64"
+        o2_rom = None
+
+        def _do_base_build():
             base_tree = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
-            root_trees[()] = base_tree
             _copy_source(args.source, base_tree / "src")
-            rom, err = _build_incremental_tree(base_tree / "src", cfg, cache / "build.log")
+            rom, err = _build_incremental_tree(base_tree / "src", cfg, cache / "build.log", make_jobs=init_make_jobs)
             if rom is None:
+                shutil.rmtree(base_tree, ignore_errors=True)
                 raise GraderError(f"baseline failed to build ({err}); see build.log")
             elf_err = verify_elf_harness(base_tree / "src" / cfg["elf"], cfg, src_root=base_tree / "src") if cfg.get("elf") else None
             if elf_err:
                 shutil.rmtree(rom.parent, ignore_errors=True)
+                shutil.rmtree(base_tree, ignore_errors=True)
                 raise GraderError(f"baseline failed ELF harness check ({elf_err})")
-            base_rom = rom_scratch / "baseline.z64"
             shutil.copy2(rom, base_rom)
             if (rom.parent / "built.idle.json").is_file():
                 shutil.copy2(rom.parent / "built.idle.json", rom_scratch / "baseline.idle.json")
@@ -3113,8 +3253,95 @@ def precompute(args):
             shutil.copy2(base_rom, cache / "baseline.z64")
             if (rom_scratch / "baseline.idle.json").is_file():
                 shutil.copy2(rom_scratch / "baseline.idle.json", cache / "baseline.idle.json")
+            return base_tree
 
-        results = run_all(base_rom, items, cfg["frames"], cache / "runs", generous, cfg["run_timeout_s"])
+        def _do_o2_build():
+            o2_dir = rom_scratch / "_o2_ref"
+            o2_dir.mkdir(parents=True, exist_ok=True)
+            owork = patched_copy(args.source, o2_pfile)
+            try:
+                orom_tmp, oerr = build(owork / "src", cfg, cache / "build-o2-ref.log",
+                                       include_play=False, make_jobs=init_make_jobs)
+                if orom_tmp is None:
+                    raise GraderError(f"o2 reference patch failed to build: {oerr}")
+                try:
+                    shutil.copy2(orom_tmp, o2_dir / "built.z64")
+                    if (orom_tmp.parent / "built.idle.json").is_file():
+                        shutil.copy2(orom_tmp.parent / "built.idle.json", o2_dir / "built.idle.json")
+                    _save_variant_rom(o2_dir / "built.z64", cache, "_o2_ref")
+                finally:
+                    shutil.rmtree(orom_tmp.parent, ignore_errors=True)
+            finally:
+                shutil.rmtree(owork, ignore_errors=True)
+            return o2_dir / "built.z64"
+
+        def _do_f3_root_build():
+            t = patched_copy(args.source, [patch_map["f3dex2"]])
+            rom, err = _build_incremental_tree(t / "src", cfg, cache / "build-root-f3dex2.log", make_jobs=init_make_jobs)
+            if rom is None:
+                shutil.rmtree(t, ignore_errors=True)
+                raise GraderError(f"root variant f3dex2 failed to build: {err}")
+            rdir = rom_scratch / "f3dex2"
+            rdir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rom, rdir / "built.z64")
+            if (rom.parent / "built.idle.json").is_file():
+                shutil.copy2(rom.parent / "built.idle.json", rdir / "built.idle.json")
+            shutil.rmtree(rom.parent, ignore_errors=True)
+            return t
+
+        if not need_base_build:
+            shutil.copy2(cached_base, base_rom)
+            if cached_base_idle.is_file():
+                shutil.copy2(cached_base_idle, rom_scratch / "baseline.idle.json")
+        if o2_pfile is not None and not need_o2_build:
+            o2_dir = rom_scratch / "_o2_ref"
+            o2_dir.mkdir(parents=True, exist_ok=True)
+            (o2_dir / "built.z64").write_bytes(zlib.decompress(cached_o2.read_bytes()))
+            if cached_o2_idle.is_file():
+                shutil.copy2(cached_o2_idle, o2_dir / "built.idle.json")
+            o2_rom = o2_dir / "built.z64"
+
+        if init_tasks > 0:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=init_tasks) as ipool:
+                f_base = ipool.submit(_do_base_build) if need_base_build else None
+                f_o2 = ipool.submit(_do_o2_build) if need_o2_build else None
+                f_f3 = ipool.submit(_do_f3_root_build) if need_f3_root else None
+                if f_base is not None:
+                    root_trees[()] = f_base.result()
+                if f_o2 is not None:
+                    o2_rom = f_o2.result()
+                if f_f3 is not None:
+                    root_trees[("f3dex2",)] = f_f3.result()
+
+        # Run ALL baseline routes (cycle-accurate interpreter) + ALL O2 routes
+        # (cycle-accurate interpreter + --metrics-only) in one global pool!
+        for stale in ("/tmp/n64run-home", "/tmp/n64run-saves"):
+            shutil.rmtree(stale, ignore_errors=True)
+
+        def _run_o2_wl(w):
+            wid = w["id"]
+            odir_w = cache / "o2-runs" / wid
+            res = run_workload(o2_rom, w["replay"], cfg["frames"], odir_w, generous(wid),
+                               cfg["run_timeout_s"], clear_stale=False, metrics_only=True)
+            if res.get("status") != "completed":
+                raise GraderError(f"o2 reference did not complete {wid}: {res}")
+            m = metrics(load_run(odir_w))
+            shutil.rmtree(odir_w, ignore_errors=True)
+            return wid, m
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            base_futs = {
+                w["id"]: pool.submit(run_workload, base_rom, w["replay"], cfg["frames"],
+                                     cache / "runs" / w["id"], generous(w["id"]), cfg["run_timeout_s"], False)
+                for w in items
+            }
+            o2_futs = (
+                [(w["id"], pool.submit(_run_o2_wl, w)) for w in items]
+                if o2_rom is not None else []
+            )
+            results = {k: fut.result() for k, fut in base_futs.items()}
+            o2_metrics = {wid: fut.result()[1] for wid, fut in o2_futs} if o2_futs else None
+
         index = {
             "rom_sha256": sha256(base_rom),
             "contract": cfg.get("contract", "sm64"),
@@ -3122,10 +3349,13 @@ def precompute(args):
             "workloads": {},
             "variants": [],
         }
+        if o2_metrics is not None:
+            index["o2_reference"] = o2_metrics
         for f in cfg["protected_files"]:
             index["protected"][f] = sha256(pathlib.Path(args.source) / f)
         route_levels = {}
         video_seen = {}
+        base_vsha = {}
 
         def _finish_base_wl(w):
             wid = w["id"]
@@ -3152,6 +3382,7 @@ def precompute(args):
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(jobs, max(1, len(items)))) as pool:
             for wid, vsha, lvls, wmeta in pool.map(_finish_base_wl, items):
                 route_levels[wid] = lvls
+                base_vsha[wid] = vsha
                 video_seen[(wid, vsha)] = ""
                 index["workloads"][wid] = wmeta
 
@@ -3171,25 +3402,24 @@ def precompute(args):
             if own:
                 planned_variants.append((variant_id, atoms, own))
 
-        # Phase 1: Materialize all needed variant ROMs + optional O2 ROM.
+        # Phase 1: Materialize all needed variant ROMs in parallel.
         variant_roms = {}  # variant_id -> path to .z64 in rom_scratch/<vid>/built.z64
-        vrom_cache_dir = cache / "variant-roms"
         heavy_atoms = {"f3dex2", "ra-zb-opa"}
 
-        def _ensure_root_tree(root_key):
+        def _ensure_root_tree(root_key, m_jobs=None):
             if root_key in root_trees:
                 return root_trees[root_key]
+            mj = m_jobs if m_jobs is not None else jobs
             if not root_key:
                 t = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
                 _copy_source(args.source, t / "src")
-                rom, err = _build_incremental_tree(t / "src", cfg, cache / "build-root-base.log")
+                rom, err = _build_incremental_tree(t / "src", cfg, cache / "build-root-base.log", make_jobs=mj)
                 if rom is None:
                     shutil.rmtree(t, ignore_errors=True)
                     raise GraderError(f"base tree rebuild failed: {err}")
                 shutil.rmtree(rom.parent, ignore_errors=True)
                 root_trees[()] = t
                 return t
-            patch_map = {v["id"]: (corpus / v["patch"]).resolve() for v in cfg.get("accepted_visual_variants", [])}
             if root_key == ("f3dex2",):
                 t = patched_copy(args.source, [patch_map["f3dex2"]])
             elif root_key == ("ra-zb-opa",):
@@ -3200,11 +3430,10 @@ def precompute(args):
                 t = _clone_compiled_tree_with_patches(f3_t / "src", [patch_map["ra-zb-opa"]])
             else:
                 t = patched_copy(args.source, [patch_map[a] for a in root_key])
-            rom, err = _build_incremental_tree(t / "src", cfg, cache / f"build-root-{'+'.join(root_key)}.log")
+            rom, err = _build_incremental_tree(t / "src", cfg, cache / f"build-root-{'+'.join(root_key)}.log", make_jobs=mj)
             if rom is None:
                 shutil.rmtree(t, ignore_errors=True)
                 raise GraderError(f"root variant {'+'.join(root_key)} failed to build: {err}")
-            # Stash compiled root ROM if a planned variant matches this exact root
             root_vid = "+".join(root_key)
             rdir = rom_scratch / root_vid
             rdir.mkdir(parents=True, exist_ok=True)
@@ -3215,6 +3444,8 @@ def precompute(args):
             root_trees[root_key] = t
             return t
 
+        to_compile = []  # [(variant_id, root_key, rest_patches)]
+        needed_roots = set()
         for variant_id, atoms, _own in planned_variants:
             vdir_rom = rom_scratch / variant_id
             vdir_rom.mkdir(parents=True, exist_ok=True)
@@ -3226,137 +3457,152 @@ def precompute(args):
                     shutil.copy2(cached_idle, vdir_rom / "built.idle.json")
                 variant_roms[variant_id] = vdir_rom / "built.z64"
                 continue
-
             atom_ids = [v["id"] for v in atoms]
             root_key = tuple(sorted(a for a in atom_ids if a in heavy_atoms))
             rest_patches = [(corpus / v["patch"]).resolve() for v in atoms if v["id"] not in heavy_atoms]
-            root_t = _ensure_root_tree(root_key)
-            if not rest_patches and (rom_scratch / "+".join(root_key) / "built.z64").is_file():
-                src_r = rom_scratch / "+".join(root_key)
-                if src_r != vdir_rom:
-                    shutil.copy2(src_r / "built.z64", vdir_rom / "built.z64")
-                    if (src_r / "built.idle.json").is_file():
-                        shutil.copy2(src_r / "built.idle.json", vdir_rom / "built.idle.json")
-                vrom = vdir_rom / "built.z64"
-                _save_variant_rom(vrom, cache, variant_id)
-                variant_roms[variant_id] = vrom
-                continue
+            needed_roots.add(root_key)
+            to_compile.append((variant_id, root_key, rest_patches))
 
-            vwork = _clone_compiled_tree_with_patches(root_t / "src", rest_patches)
-            try:
-                vrom_tmp, verr = _build_incremental_tree(vwork / "src", cfg, cache / f"build-{variant_id}.log")
-                if vrom_tmp is None:
-                    raise GraderError(f"variant {variant_id} failed to build: {verr}")
+        if to_compile:
+            # Ensure base prerequisite roots exist before parallel dependent roots/variants.
+            if ((),) and (any(rk in ((), ("ra-zb-opa",)) for rk in needed_roots) and () not in root_trees):
+                _ensure_root_tree(())
+            if any(rk in (("f3dex2",), ("f3dex2", "ra-zb-opa")) for rk in needed_roots) and ("f3dex2",) not in root_trees:
+                _ensure_root_tree(("f3dex2",))
+            dep_roots = [rk for rk in sorted(needed_roots) if rk in (("ra-zb-opa",), ("f3dex2", "ra-zb-opa")) and rk not in root_trees]
+            if dep_roots:
+                rj = max(2, jobs // len(dep_roots))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(dep_roots)) as rpool:
+                    for rk, t in zip(dep_roots, rpool.map(lambda r: _ensure_root_tree(r, m_jobs=rj), dep_roots)):
+                        root_trees[rk] = t
+
+            var_workers = min(6, max(1, len(to_compile)), jobs)
+            var_make_jobs = max(2, jobs // var_workers)
+
+            def _compile_one_variant(item):
+                variant_id, root_key, rest_patches = item
+                vdir_rom = rom_scratch / variant_id
+                root_t = root_trees[root_key]
+                if not rest_patches and (rom_scratch / "+".join(root_key) / "built.z64").is_file():
+                    src_r = rom_scratch / "+".join(root_key)
+                    if src_r != vdir_rom:
+                        shutil.copy2(src_r / "built.z64", vdir_rom / "built.z64")
+                        if (src_r / "built.idle.json").is_file():
+                            shutil.copy2(src_r / "built.idle.json", vdir_rom / "built.idle.json")
+                    vrom = vdir_rom / "built.z64"
+                    _save_variant_rom(vrom, cache, variant_id)
+                    return variant_id, vrom
+                vwork = _clone_compiled_tree_with_patches(root_t / "src", rest_patches)
                 try:
-                    shutil.copy2(vrom_tmp, vdir_rom / "built.z64")
-                    if (vrom_tmp.parent / "built.idle.json").is_file():
-                        shutil.copy2(vrom_tmp.parent / "built.idle.json", vdir_rom / "built.idle.json")
-                    _save_variant_rom(vdir_rom / "built.z64", cache, variant_id)
-                finally:
-                    shutil.rmtree(vrom_tmp.parent, ignore_errors=True)
-            finally:
-                shutil.rmtree(vwork, ignore_errors=True)
-            variant_roms[variant_id] = vdir_rom / "built.z64"
-
-        # Optional GCC -O2 (IEEE) reference ROM (built before global n64run pool so it runs in parallel too!)
-        o2_rom = None
-        o2_patch = args.o2_patch or cfg.get("o2_reference_patch")
-        if o2_patch:
-            pfile = pathlib.Path(o2_patch)
-            if not pfile.is_absolute():
-                pfile = (corpus / pfile).resolve()
-            if pfile.exists():
-                cached_o2 = vrom_cache_dir / "_o2_ref.z64.z"
-                cached_o2_idle = vrom_cache_dir / "_o2_ref.idle.json"
-                o2_dir = rom_scratch / "_o2_ref"
-                o2_dir.mkdir(parents=True, exist_ok=True)
-                if reuse_roms and cached_o2.is_file():
-                    (o2_dir / "built.z64").write_bytes(zlib.decompress(cached_o2.read_bytes()))
-                    if cached_o2_idle.is_file():
-                        shutil.copy2(cached_o2_idle, o2_dir / "built.idle.json")
-                    o2_rom = o2_dir / "built.z64"
-                else:
-                    owork = patched_copy(args.source, pfile)
+                    vrom_tmp, verr = _build_incremental_tree(
+                        vwork / "src", cfg, cache / f"build-{variant_id}.log", make_jobs=var_make_jobs,
+                    )
+                    if vrom_tmp is None:
+                        raise GraderError(f"variant {variant_id} failed to build: {verr}")
                     try:
-                        orom_tmp, oerr = build(owork / "src", cfg, cache / "build-o2-ref.log", include_play=False)
-                        if orom_tmp is None:
-                            raise GraderError(f"o2 reference patch failed to build: {oerr}")
-                        try:
-                            shutil.copy2(orom_tmp, o2_dir / "built.z64")
-                            if (orom_tmp.parent / "built.idle.json").is_file():
-                                shutil.copy2(orom_tmp.parent / "built.idle.json", o2_dir / "built.idle.json")
-                            _save_variant_rom(o2_dir / "built.z64", cache, "_o2_ref")
-                        finally:
-                            shutil.rmtree(orom_tmp.parent, ignore_errors=True)
+                        shutil.copy2(vrom_tmp, vdir_rom / "built.z64")
+                        if (vrom_tmp.parent / "built.idle.json").is_file():
+                            shutil.copy2(vrom_tmp.parent / "built.idle.json", vdir_rom / "built.idle.json")
+                        _save_variant_rom(vdir_rom / "built.z64", cache, variant_id)
                     finally:
-                        shutil.rmtree(owork, ignore_errors=True)
-                    o2_rom = o2_dir / "built.z64"
+                        shutil.rmtree(vrom_tmp.parent, ignore_errors=True)
+                finally:
+                    shutil.rmtree(vwork, ignore_errors=True)
+                return variant_id, vdir_rom / "built.z64"
 
-        # Free compiled source trees before saturating RAM/CPU with parallel n64run workers
+            with concurrent.futures.ThreadPoolExecutor(max_workers=var_workers) as cpool:
+                for vid, vrom in cpool.map(_compile_one_variant, to_compile):
+                    variant_roms[vid] = vrom
+
+        # Free compiled source trees before saturating RAM/CPU with n64run workers
         for t in root_trees.values():
             shutil.rmtree(t, ignore_errors=True)
         root_trees.clear()
 
-        # Phase 2: Global ThreadPoolExecutor running EVERY (variant, route) + O2 job in parallel!
-        for stale in ("/tmp/n64run-home", "/tmp/n64run-saves"):
-            shutil.rmtree(stale, ignore_errors=True)
-        base_runs_cache = {w["id"]: load_run(cache / "runs" / w["id"]) for w in items}
+        # Optional fast public-variant seeding (e.g., precomputing --heldout when
+        # cache/sm64-reference already has exact matching baseline + variants).
+        seeded_workloads = set()
+        if lazy_variants and seed_pub_dir and (seed_pub_dir / "index.json").is_file():
+            try:
+                s_idx = json.loads((seed_pub_dir / "index.json").read_text())
+            except Exception:
+                s_idx = {}
+            if (s_idx.get("rom_sha256") == index["rom_sha256"]
+                    and s_idx.get("protected") == index["protected"]):
+                expected_var_keys = {vid for vid, _ in variant_combinations(cfg)}
+                for w in items:
+                    if w["split"] != "public":
+                        continue
+                    wid = w["id"]
+                    sw = (s_idx.get("workloads") or {}).get(wid) or {}
+                    if sw.get("lazy_variants"):
+                        continue
+                    if sw.get("replay_sha256") != index["workloads"][wid]["replay_sha256"]:
+                        continue
+                    s_run_dir = seed_pub_dir / "runs" / wid
+                    s_base_z = s_run_dir / "video.bin.z"
+                    sv_map = sw.get("variants")
+                    if not (s_base_z.is_file() and isinstance(sv_map, dict) and set(sv_map.keys()) == expected_var_keys):
+                        continue
+                    if hashlib.sha1(zlib.decompress(s_base_z.read_bytes())).hexdigest() != base_vsha[wid]:
+                        continue
+                    needed_sv = {sv for sv in sv_map.values() if sv}
+                    if not all((s_run_dir / f"video.{sv}.bin.z").is_file() for sv in needed_sv):
+                        continue
+                    for sv in needed_sv:
+                        shutil.copy2(s_run_dir / f"video.{sv}.bin.z", cache / "runs" / wid / f"video.{sv}.bin.z")
+                    video_alias[wid] = dict(sv_map)
+                    stored_variants.update(needed_sv)
+                    seeded_workloads.add(wid)
 
-        def _run_and_check_variant(variant_id, w):
-            wid = w["id"]
-            vdir_w = cache / "variant-runs" / variant_id / wid
-            res = run_workload(variant_roms[variant_id], w["replay"], cfg["frames"], vdir_w, generous(wid), cfg["run_timeout_s"])
-            if res.get("status") != "completed":
-                raise GraderError(f"variant {variant_id} did not complete {wid}: {res}")
-            base_run = base_runs_cache[wid]
-            var_run = load_run(vdir_w)
-            if base_run["obs"] != var_run["obs"]:
-                raise GraderError(f"variant {variant_id} changes gameplay on {wid}; "
-                                  "an accepted visual change must be visual only")
-            au = compare_audio(base_run["audio"], var_run["audio"], base_run["rows"], var_run["rows"], cfg)
-            if not au["pass"]:
-                raise GraderError(f"variant {variant_id} changes audio on {wid}: {au}")
-            snr_msg = None
-            if base_run["audio"] != var_run["audio"] and au.get("snr_db") is not None:
-                snr_msg = f"variant {variant_id} {wid}: audio SNR {au['snr_db']:.1f} dB ({au.get('mode', 'snr')})"
-            video = (vdir_w / "video.bin").read_bytes()
-            digest = hashlib.sha1(video).hexdigest()
-            comp = zlib.compress(video, 1)
-            shutil.rmtree(vdir_w, ignore_errors=True)
-            return variant_id, wid, digest, comp, snr_msg
-
-        def _run_o2_wl(w):
-            wid = w["id"]
-            odir_w = cache / "o2-runs" / wid
-            res = run_workload(o2_rom, w["replay"], cfg["frames"], odir_w, generous(wid), cfg["run_timeout_s"])
-            if res.get("status") != "completed":
-                raise GraderError(f"o2 reference did not complete {wid}: {res}")
-            m = metrics(load_run(odir_w))
-            shutil.rmtree(odir_w, ignore_errors=True)
-            return wid, m
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            var_futs = []
-            for variant_id, _atoms, own in planned_variants:
-                for w in own:
-                    var_futs.append((variant_id, w["id"], pool.submit(_run_and_check_variant, variant_id, w)))
-            o2_futs = [(w["id"], pool.submit(_run_o2_wl, w)) for w in items] if o2_rom is not None else []
-
-            # Consume in deterministic planned order so video_seen / video_alias stay bit-identical
-            for _vid, _wid, fut in var_futs:
-                variant_id, wid, digest, comp, snr_msg = fut.result()
-                if snr_msg:
-                    print(snr_msg, file=sys.stderr)
-                if (wid, digest) in video_seen:
-                    video_alias[wid][variant_id] = video_seen[(wid, digest)]
-                else:
-                    (cache / "runs" / wid / f"video.{variant_id}.bin.z").write_bytes(comp)
-                    video_seen[(wid, digest)] = variant_id
+        # Phase 2: Eagerly run non-lazy variants via --fast-jit, or mark lazy workloads.
+        eager_items = []
+        for variant_id, _atoms, own in planned_variants:
+            for w in own:
+                wid = w["id"]
+                if wid in seeded_workloads:
+                    continue
+                if lazy_variants:
                     video_alias[wid][variant_id] = variant_id
-                    stored_variants.add(variant_id)
+                    index["workloads"][wid]["lazy_variants"] = True
+                else:
+                    eager_items.append((variant_id, w))
 
-            if o2_futs:
-                index["o2_reference"] = {wid: fut.result()[1] for wid, fut in o2_futs}
+        if eager_items:
+            base_runs_cache = {w["id"]: load_run(cache / "runs" / w["id"]) for w in items}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+                var_futs = [
+                    (
+                        variant_id,
+                        w["id"],
+                        pool.submit(
+                            _run_and_compress_variant,
+                            variant_id,
+                            variant_roms[variant_id],
+                            w,
+                            base_runs_cache[w["id"]],
+                            cfg,
+                            generous(w["id"]),
+                            cfg["run_timeout_s"],
+                            cache / "variant-runs" / variant_id / w["id"],
+                            True,  # fast_jit=True strictly for visual-variant reference video capture
+                        ),
+                    )
+                    for variant_id, w in eager_items
+                ]
+
+                # Consume in deterministic planned order so video_seen / video_alias stay bit-identical
+                for _vid, _wid, fut in var_futs:
+                    variant_id, wid, digest, comp, snr_msg = fut.result()
+                    if snr_msg:
+                        print(snr_msg, file=sys.stderr)
+                    if (wid, digest) in video_seen:
+                        video_alias[wid][variant_id] = video_seen[(wid, digest)]
+                    else:
+                        (cache / "runs" / wid / f"video.{variant_id}.bin.z").write_bytes(comp)
+                        video_seen[(wid, digest)] = variant_id
+                        video_alias[wid][variant_id] = variant_id
+                        stored_variants.add(variant_id)
 
         shutil.rmtree(cache / "variant-runs", ignore_errors=True)
         shutil.rmtree(cache / "o2-runs", ignore_errors=True)
@@ -3365,13 +3611,18 @@ def precompute(args):
             shutil.rmtree(t, ignore_errors=True)
         shutil.rmtree(rom_scratch, ignore_errors=True)
 
-    index["variants"] = sorted(stored_variants)
+    any_lazy = any(index["workloads"][w["id"]].get("lazy_variants") for w in items)
+    if any_lazy:
+        index["lazy_variants"] = True
+        index["variants"] = sorted(stored_variants | set(variant_roms.keys()))
+    else:
+        index["variants"] = sorted(stored_variants)
     for w in items:
         index["workloads"][w["id"]]["variants"] = video_alias[w["id"]]
 
     (cache / "index.json").write_text(json.dumps(index, indent=1))
     print(json.dumps({k: round(v["metrics"]["est_console_ms"], 2) for k, v in index["workloads"].items()}, indent=1))
-    print("accepted visual variants:", index["variants"])
+    print("accepted visual variants:", index["variants"], ("(lazy)" if any_lazy else ""))
     if "o2_reference" in index:
         print("recorded GCC -O2 reference metrics")
 
@@ -3389,10 +3640,35 @@ def export_public(args):
     (dst_cache / "runs").mkdir(parents=True, exist_ok=True)
 
     index = json.loads((src_cache / "index.json").read_text())
-    pub_ids = {w["id"] for w in cfg["workloads"] if w["split"] == "public"}
+    pub_items = {w["id"]: w for w in workloads(args.corpus, cfg, "public")}
+    pub_ids = set(pub_items)
     missing = sorted(pub_ids - set(index["workloads"]))
     if missing:
         raise GraderError(f"missing public workloads in cache: {missing}")
+
+    # Materialize any missing lazy variants on public routes before exporting public-stage.
+    generous = lambda _id: cfg["frames"] * 600 + 2400
+    jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 4))
+    lazy_jobs = []
+    for wid in sorted(pub_ids):
+        vmap = index["workloads"][wid].get("variants", {})
+        needed_sv = sorted({sv for sv in (vmap.values() if isinstance(vmap, dict) else vmap) if sv})
+        for sv in needed_sv:
+            if not (src_cache / "runs" / wid / f"video.{sv}.bin.z").is_file():
+                lazy_jobs.append((wid, sv))
+    if lazy_jobs:
+        base_runs = {wid: load_run(src_cache / "runs" / wid) for wid, _ in lazy_jobs}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(jobs, len(lazy_jobs))) as pool:
+            futs = [
+                pool.submit(
+                    _ensure_lazy_variant,
+                    src_cache, src_cache / "runs" / wid, pub_items[wid], sv,
+                    base_runs[wid], cfg, generous(wid), cfg["run_timeout_s"],
+                )
+                for wid, sv in lazy_jobs
+            ]
+            for f in futs:
+                f.result()
 
     stored_set = set()
     all_combo_keys = set()
@@ -3418,6 +3694,7 @@ def export_public(args):
     pub_workloads = {}
     for wid in sorted(pub_ids):
         w_orig = dict(index["workloads"][wid])
+        w_orig.pop("lazy_variants", None)
         vmap = w_orig.get("variants", {})
         if isinstance(vmap, dict):
             w_orig["variants"] = {
@@ -3439,7 +3716,7 @@ def export_public(args):
                 orig_v = m.group(1)
                 if orig_v in stored_anon:
                     shutil.copy2(item, dst_run / f"video.{stored_anon[orig_v]}.bin.z")
-            else:
+            elif not item.name.startswith(".lock."):
                 shutil.copy2(item, dst_run / item.name)
 
     out_index = {
@@ -4192,6 +4469,32 @@ def grade(args):
     ncpus = int(os.environ.get("MEV_JOBS", os.cpu_count() or 4))
     gate_workers = max(1, min(ncpus, len(completed))) if completed else 1
     vid_threads = max(1, min(ncpus, max(8, (ncpus * 2) // gate_workers)))
+    lazy_out_dir = out / "_lazy_variants"
+    cache_writable = os.access(cache, os.W_OK) and (not (cache / "runs").exists() or os.access(cache / "runs", os.W_OK))
+    target_var_root = (cache / "runs") if cache_writable else lazy_out_dir
+    budget_fn = lambda wid_k: int(index["workloads"][wid_k]["vi_fields"] * cfg["max_fields_factor"]) + 600
+    w_by_id = {w["id"]: w for w in completed}
+    full_vmap_by_id = {}
+    missing_by_id = {}
+
+    def _find_var_file(wid_k, stored_id):
+        p = cache / "runs" / wid_k / f"video.{stored_id}.bin.z"
+        if p.is_file():
+            return p
+        lp = lazy_out_dir / wid_k / f"video.{stored_id}.bin.z"
+        if lp.is_file():
+            return lp
+        return None
+
+    def _avail_vmap(wid_k, full_vmap):
+        avail = {}
+        missing = set()
+        for combo, sv in full_vmap.items():
+            if sv == "" or _find_var_file(wid_k, sv) is not None:
+                avail[combo] = sv
+            else:
+                missing.add(sv)
+        return avail, sorted(missing)
 
     def _verify_one(w):
         wid = w["id"]
@@ -4199,8 +4502,10 @@ def grade(args):
         ref_dir = cache / "runs" / wid
         ref = load_run(ref_dir)
         gp = compare_obs(ref["obs"], cand["obs"], cfg["frames"], schema_name, cfg)
-        vd = compare_video(ref_dir, reference_variants(index["workloads"][wid], index.get("variants", [])),
-                           cand["video_path"], ref["rows"], cand["rows"], cfg, max_threads=vid_threads)
+        full_vmap = reference_variants(index["workloads"][wid], index.get("variants", []))
+        avail_vmap, missing = _avail_vmap(wid, full_vmap)
+        vd = compare_video(ref_dir, avail_vmap, cand["video_path"], ref["rows"], cand["rows"], cfg,
+                           max_threads=vid_threads, extra_ref_dirs=[lazy_out_dir / wid])
         au = compare_audio(ref["audio"], cand["audio"], ref["rows"], cand["rows"], cfg)
         m = metrics(cand)
         hw_cfg = cfg["hardware"]
@@ -4325,17 +4630,205 @@ def grade(args):
             "metrics": m,
             "ratios": {k: (m[k] / base[k] if base.get(k) else 1.0) for k in RATIO_KEYS},
         }
-        for bin_name in ("video.bin", "obs.bin", "audio.bin"):
-            (out / "runs" / wid / bin_name).unlink(missing_ok=True)
-        return wid, gp, vd, au, hw, wl_entry
+        return wid, gp, vd, au, hw, wl_entry, full_vmap, missing
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=gate_workers) as pool:
-        for wid, gp, vd, au, hw, wl_entry in pool.map(_verify_one, completed):
+        for wid, gp, vd, au, hw, wl_entry, full_vmap, missing in pool.map(_verify_one, completed):
             gameplay[wid] = gp
             video[wid] = vd
             audio[wid] = au
             hardware[wid] = hw
             summary["workloads"][wid] = wl_entry
+            full_vmap_by_id[wid] = full_vmap
+            missing_by_id[wid] = missing
+
+    # Stage B: Lazy held-out variant resolution (runs --fast-jit ONLY for missing
+    # variants on routes/variants that Stage A could not already resolve).
+    if any(missing_by_id.values()):
+        ref_runs_lazy = {}
+
+        def _get_ref_run(wid_k):
+            if wid_k not in ref_runs_lazy:
+                ref_runs_lazy[wid_k] = load_run(cache / "runs" / wid_k)
+            return ref_runs_lazy[wid_k]
+
+        def _recheck_video(wid_k):
+            cand = load_run(out / "runs" / wid_k)
+            ref = _get_ref_run(wid_k)
+            ref_dir = cache / "runs" / wid_k
+            avail_vmap, missing = _avail_vmap(wid_k, full_vmap_by_id[wid_k])
+            missing_by_id[wid_k] = missing
+            video[wid_k] = compare_video(
+                ref_dir, avail_vmap, cand["video_path"], ref["rows"], cand["rows"], cfg,
+                max_threads=vid_threads, extra_ref_dirs=[lazy_out_dir / wid_k],
+            )
+
+        def _materialize_and_recheck(wid_to_vars):
+            jobs_list = []
+            for wid_k, svs in wid_to_vars.items():
+                base_r = _get_ref_run(wid_k)
+                for sv in svs:
+                    if sv and _find_var_file(wid_k, sv) is None:
+                        jobs_list.append((wid_k, sv, base_r))
+            if not jobs_list:
+                return
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(ncpus, len(jobs_list))) as pool:
+                futs = [
+                    pool.submit(
+                        _ensure_lazy_variant,
+                        cache, target_var_root / wid_k, w_by_id[wid_k], sv, base_r,
+                        cfg, budget_fn(wid_k), cfg["run_timeout_s"],
+                    )
+                    for wid_k, sv, base_r in jobs_list
+                ]
+                for f in futs:
+                    f.result()
+            touched = sorted({wid_k for wid_k, _sv, _br in jobs_list})
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(ncpus, len(touched)))) as pool:
+                list(pool.map(_recheck_video, touched))
+
+        def _lookup_stored(vmap, variant_name):
+            if variant_name in vmap:
+                return vmap[variant_name]
+            want = frozenset(variant_name.split("+"))
+            for k, sv in vmap.items():
+                if k and frozenset(k.split("+")) == want:
+                    return sv
+            return variant_name
+
+        # Priority hints: rank variants that pass ALL complete (e.g. public) routes,
+        # putting C++ best-SSIM matched_variant hits FIRST, then trying ONE hint per round.
+        complete_pass = [video[w["id"]] for w in completed if not missing_by_id[w["id"]] and video[w["id"]]["pass"]]
+        hints = []
+        if complete_pass:
+            best_counts = {}
+            scoped_atoms = {v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")}
+            for vres in complete_pass:
+                mv = vres.get("matched_variant")
+                if mv and mv != "orig":
+                    atoms = frozenset(a for a in mv.split("+") if a and a not in scoped_atoms)
+                    if atoms:
+                        best_counts[atoms] = best_counts.get(atoms, 0) + 1
+            c_common = _intersect_base_variants(complete_pass, cfg)
+            hints = sorted(
+                (v for v in (c_common - {"orig"})),
+                key=lambda s: (-best_counts.get(frozenset(s.split("+")), 0), -s.count("+"), len(s), s),
+            )
+            if not hints:
+                freq = {}
+                for vres in complete_pass:
+                    for pv in (vres.get("passing_variants") or ()):
+                        if pv != "orig":
+                            freq[pv] = freq.get(pv, 0) + 1
+                hints = sorted(
+                    freq,
+                    key=lambda s: (-freq[s], -best_counts.get(frozenset(s.split("+")), 0), -s.count("+"), len(s), s),
+                )[:2]
+
+        # Stage B1: Try top common hints ONE AT A TIME across failing routes so a single
+        # matching variant resolves all 20 held-out routes in 1 parallel wave (~18s total).
+        for h in hints[:3]:
+            failing_lazy = [w["id"] for w in completed if not video[w["id"]]["pass"] and missing_by_id[w["id"]]]
+            if not failing_lazy:
+                break
+            round_h = {}
+            for wid_k in failing_lazy:
+                sv = _lookup_stored(full_vmap_by_id[wid_k], h)
+                if sv in missing_by_id[wid_k]:
+                    round_h[wid_k] = [sv]
+            if round_h:
+                _materialize_and_recheck(round_h)
+
+        while True:
+            failing_lazy = [w["id"] for w in completed if not video[w["id"]]["pass"] and missing_by_id[w["id"]]]
+            if not failing_lazy:
+                break
+            w0 = failing_lazy[0]
+            rem0 = list(missing_by_id[w0])
+            # Probe w0 first in parallel, then propagate its best-SSIM matched_variant to remaining routes
+            _materialize_and_recheck({w0: rem0})
+            if video[w0]["pass"]:
+                mv0 = video[w0].get("matched_variant")
+                pvs0 = [
+                    pv for pv in (video[w0].get("passing_variants") or ())
+                    if pv and pv != "orig" and pv != mv0
+                ]
+                new_hints = ([mv0] if (mv0 and mv0 != "orig") else []) + sorted(
+                    pvs0, key=lambda s: (-s.count("+"), len(s), s)
+                )
+                rem_others = [wid_k for wid_k in failing_lazy[1:] if not video[wid_k]["pass"] and missing_by_id[wid_k]]
+                if rem_others and new_hints:
+                    round_h = {}
+                    for wid_k in rem_others:
+                        sv = _lookup_stored(full_vmap_by_id[wid_k], new_hints[0])
+                        if sv in missing_by_id[wid_k]:
+                            round_h[wid_k] = [sv]
+                    _materialize_and_recheck(round_h)
+
+        # Stage B2: Cross-route consistency backfill (only if all passed individually and common is empty)
+        enforce_cc = bool(cfg.get("video", {}).get("enforce_cross_route_variant_consistency"))
+        while enforce_cc and video and all(v["pass"] for v in video.values()):
+            if _intersect_base_variants(list(video.values()), cfg):
+                break
+            possible_sets = []
+            for w in completed:
+                wid_k = w["id"]
+                checked_pv = set(video[wid_k].get("passing_variants") or (
+                    [video[wid_k]["matched_variant"]] if video[wid_k].get("matched_variant") else []
+                ))
+                unchecked_combos = {k for k, sv in full_vmap_by_id[wid_k].items() if sv in missing_by_id[wid_k]}
+                possible_sets.append(_variant_base_set(checked_pv | unchecked_combos, cfg))
+            possible_common = set.intersection(*possible_sets) if possible_sets else set()
+            if not possible_common:
+                break
+            progressed = False
+            for cand_v in sorted(possible_common - {"orig"}):
+                need_wids = [
+                    w["id"] for w in completed
+                    if cand_v not in _variant_base_set(
+                        video[w["id"]].get("passing_variants") or (
+                            [video[w["id"]]["matched_variant"]] if video[w["id"]].get("matched_variant") else []
+                        ),
+                        cfg,
+                    )
+                ]
+                if not need_wids:
+                    continue
+                wid_probe = need_wids[0]
+                probe_svs = sorted(
+                    {
+                        sv for combo, sv in full_vmap_by_id[wid_probe].items()
+                        if sv in missing_by_id[wid_probe] and cand_v in _variant_base_set([combo], cfg)
+                    },
+                    key=lambda s: (s.count("+"), len(s)),
+                )
+                if not probe_svs:
+                    continue
+                _materialize_and_recheck({wid_probe: [probe_svs[0]]})
+                progressed = True
+                if cand_v in _variant_base_set(video[wid_probe].get("passing_variants") or (), cfg):
+                    rest_batch = {}
+                    for wid_k in need_wids[1:]:
+                        r_svs = sorted(
+                            {
+                                sv for combo, sv in full_vmap_by_id[wid_k].items()
+                                if sv in missing_by_id[wid_k] and cand_v in _variant_base_set([combo], cfg)
+                            },
+                            key=lambda s: (s.count("+"), len(s)),
+                        )
+                        if r_svs:
+                            rest_batch[wid_k] = [r_svs[0]]
+                    if rest_batch:
+                        _materialize_and_recheck(rest_batch)
+                break
+            if not progressed:
+                break
+
+    for w in completed:
+        wid = w["id"]
+        for bin_name in ("video.bin", "obs.bin", "audio.bin"):
+            (out / "runs" / wid / bin_name).unlink(missing_ok=True)
+    shutil.rmtree(lazy_out_dir, ignore_errors=True)
 
     summary["gates"]["execution"] = {
         "pass": len(execution) == len(items) and all(v["pass"] for v in execution.values()),
@@ -4348,53 +4841,11 @@ def grade(args):
             "workloads": table,
         }
         if name == "video" and gate_entry["pass"] and cfg.get("video", {}).get("enforce_cross_route_variant_consistency"):
-            scoped_atoms = {
-                v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")
-            }
-            subsumed_by = {
-                v["id"]: set(v.get("subsumed_by") or []) for v in cfg.get("accepted_visual_variants", [])
-            }
-
-            def _base_variants(pv_list):
-                bases = set()
-                for name_v in pv_list:
-                    if name_v == "orig":
-                        bases.add("orig")
-                        continue
-                    atoms = [a for a in name_v.split("+") if a and a not in scoped_atoms]
-                    bases.add("+".join(atoms) if atoms else "orig")
-                # Expand subsumed atoms directionally ONLY (sub_atom -> parent):
-                # e.g. if a route matches `full-detail`, it is compatible with a
-                # submission using `no-lod` globally, whereas a route matching
-                # `no-lod` (non-Mario LOD removed) is NOT compatible with a
-                # submission that only applied `full-detail`.
-                expanded = set(bases)
-                for b in list(bases):
-                    if b == "orig":
-                        continue
-                    aset = set(b.split("+"))
-                    for sub_atom, parents in subsumed_by.items():
-                        if sub_atom in aset:
-                            for p in parents:
-                                expanded.add("+".join(sorted((aset - {sub_atom}) | {p})))
-                return expanded
-
-            per_route_sets = []
-            for wid, vres in table.items():
-                pvs = vres.get("passing_variants")
-                if not pvs:
-                    mv = vres.get("matched_variant")
-                    pvs = [mv] if mv else []
-                if pvs:
-                    # Normalize atom ordering for intersection
-                    norm = {"orig" if x == "orig" else "+".join(sorted(x.split("+"))) for x in _base_variants(pvs)}
-                    per_route_sets.append(norm)
-            if per_route_sets:
-                common = set.intersection(*per_route_sets)
-                gate_entry["consistent_variants"] = sorted(common)
-                if not common:
-                    gate_entry["pass"] = False
-                    gate_entry["reason"] = "inconsistent visual variants across routes (no single accepted variant passes all routes)"
+            common = _intersect_base_variants(list(table.values()), cfg)
+            gate_entry["consistent_variants"] = sorted(common)
+            if not common:
+                gate_entry["pass"] = False
+                gate_entry["reason"] = "inconsistent visual variants across routes (no single accepted variant passes all routes)"
         if len(table) < len(items):
             gate_entry["evaluated"] = len(table)
             gate_entry["skipped"] = len(items) - len(table)
@@ -4651,6 +5102,12 @@ def main():
     p_pre.add_argument("--o2-patch")
     p_pre.add_argument("--reuse-roms", action="store_true",
                        help="reuse existing baseline.z64 & variant-roms/*.z64.z when only runner/replays changed")
+    p_pre.add_argument("--lazy-variants", action="store_true",
+                       help="defer held-out/variant video capture until needed in grade() using --fast-jit")
+    p_pre.add_argument("--eager-variants", action="store_true",
+                       help="precompute all accepted variant videos upfront even for held-out splits")
+    p_pre.add_argument("--seed-public-cache",
+                       help="optional existing public reference cache to copy matching public variant videos from")
 
     p_build = sub.add_parser("build")
     p_build.add_argument("source")
