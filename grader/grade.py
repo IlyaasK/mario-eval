@@ -3093,7 +3093,7 @@ def precompute(args):
             base_rom = rom_scratch / "baseline.z64"
             shutil.copy2(cached_base, base_rom)
             if cached_base_idle.is_file():
-                shutil.copy2(cached_base_idle, rom_scratch / "built.idle.json")
+                shutil.copy2(cached_base_idle, rom_scratch / "baseline.idle.json")
         else:
             base_tree = pathlib.Path(tempfile.mkdtemp(prefix="mev-prebase-"))
             root_trees[()] = base_tree
@@ -3108,11 +3108,11 @@ def precompute(args):
             base_rom = rom_scratch / "baseline.z64"
             shutil.copy2(rom, base_rom)
             if (rom.parent / "built.idle.json").is_file():
-                shutil.copy2(rom.parent / "built.idle.json", rom_scratch / "built.idle.json")
+                shutil.copy2(rom.parent / "built.idle.json", rom_scratch / "baseline.idle.json")
             shutil.rmtree(rom.parent, ignore_errors=True)
             shutil.copy2(base_rom, cache / "baseline.z64")
-            if (rom_scratch / "built.idle.json").is_file():
-                shutil.copy2(rom_scratch / "built.idle.json", cache / "baseline.idle.json")
+            if (rom_scratch / "baseline.idle.json").is_file():
+                shutil.copy2(rom_scratch / "baseline.idle.json", cache / "baseline.idle.json")
 
         results = run_all(base_rom, items, cfg["frames"], cache / "runs", generous, cfg["run_timeout_s"])
         index = {
