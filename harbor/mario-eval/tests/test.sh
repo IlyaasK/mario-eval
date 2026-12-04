@@ -24,17 +24,24 @@ if [ -n "${MEV_HELDOUT_DIR:-}" ] && [ -d "${MEV_HELDOUT_DIR:-}" ]; then
   EXTRA_ARGS+=(--heldout "$MEV_HELDOUT_DIR")
 fi
 
-# Run clean-room grader (wrap under strace when available for syscall anti-cheat audit)
+# Run clean-room grader: prefer local clean-room mount (/opt/mario-eval), else HTTP sidecar (MEV_GRADER_URL)
 STRACE_LOG="$OUT_DIR/strace.log"
-GRADE_CMD=(python3 -m grader.grade grade "$GAME_DIR" --corpus "$CORPUS_DIR" --cache "$CACHE_DIR" --out "$OUT_DIR" --play-smoke "${EXTRA_ARGS[@]}")
-
 set +e
-if command -v strace >/dev/null 2>&1 && [ "${MEV_STRACE_AUDIT:-1}" = "1" ]; then
-  strace -f -e trace=execve,connect -o "$STRACE_LOG" "${GRADE_CMD[@]}" >"$LOG_DIR/grader.log" 2>&1
+if [ -d "$CORPUS_DIR" ] && [ -d "$CACHE_DIR" ] && [ -f "/opt/mario-eval/grader/grade.py" ]; then
+  GRADE_CMD=(python3 -m grader.grade grade "$GAME_DIR" --corpus "$CORPUS_DIR" --cache "$CACHE_DIR" --out "$OUT_DIR" --play-smoke "${EXTRA_ARGS[@]}")
+  if command -v strace >/dev/null 2>&1 && [ "${MEV_STRACE_AUDIT:-1}" = "1" ]; then
+    strace -f -e trace=execve,connect -o "$STRACE_LOG" "${GRADE_CMD[@]}" >"$LOG_DIR/grader.log" 2>&1
+    GRADE_RC=$?
+  else
+    "${GRADE_CMD[@]}" >"$LOG_DIR/grader.log" 2>&1
+    GRADE_RC=$?
+  fi
+elif [ -n "${MEV_GRADER_URL:-}" ] && command -v mev >/dev/null 2>&1; then
+  mev check --json >"$OUT_DIR/summary.json" 2>"$LOG_DIR/grader.log"
   GRADE_RC=$?
 else
-  "${GRADE_CMD[@]}" >"$LOG_DIR/grader.log" 2>&1
-  GRADE_RC=$?
+  echo "error: neither /opt/mario-eval clean-room grader nor MEV_GRADER_URL sidecar is available" >"$LOG_DIR/grader.log"
+  GRADE_RC=2
 fi
 set -e
 
