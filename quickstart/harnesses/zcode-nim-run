@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Native ZCode (zcode 0.18+) runner for GLM 5.3 Flash via NVIDIA NIM relay.
+# Runs fully autonomously (`--mode yolo`) inside the isolated task container.
+# Usage inside container:
+#   MOUNT /usr/lib/zcode -> /opt/zcode:ro, node -> /usr/local/bin/node:ro
+#   Set ZCODE_MODEL (default: z-ai/glm-5.3-flash), ZCODE_BASE_URL (default: http://relay:8765/v1)
+set -euo pipefail
+
+PROMPT="${1:-}"
+if [ -z "$PROMPT" ]; then
+  PROMPT="$(cat)"
+fi
+
+HOME_DIR="${HOME:-/home/agent}"
+ZCODE_CFG_DIR="$HOME_DIR/.zcode/v2"
+mkdir -p "$ZCODE_CFG_DIR"
+
+MODEL="${ZCODE_MODEL:-z-ai/glm-5.3-flash}"
+BASE_URL="${ZCODE_BASE_URL:-http://relay:8765/v1}"
+API_KEY="${ZCODE_API_KEY:-relay}"
+
+# Write ZCode v2 provider config pointing to the local sandboxed NIM relay
+cat > "$ZCODE_CFG_DIR/provider_config.json" <<EOF
+{
+  "defaultProvider": "nim",
+  "defaultModel": "${MODEL}",
+  "providers": {
+    "nim": {
+      "type": "openai",
+      "baseUrl": "${BASE_URL}",
+      "apiKey": "${API_KEY}",
+      "models": ["${MODEL}"]
+    }
+  }
+}
+EOF
+
+SESSION_FLAG="$ZCODE_CFG_DIR/.mev-started"
+resume_args=()
+if [ "${MEV_FRESH_SESSION:-0}" = "1" ]; then
+  rm -f "$SESSION_FLAG"
+elif [ -f "$SESSION_FLAG" ]; then
+  resume_args=(-c)
+fi
+touch "$SESSION_FLAG"
+
+NODE_BIN="${NODE_BIN:-/usr/local/bin/node}"
+ZCODE_ENTRY="${ZCODE_ENTRY:-/opt/zcode/bin/zcode.mjs}"
+if [ ! -f "$ZCODE_ENTRY" ] && [ -f "/usr/lib/zcode/bin/zcode.mjs" ]; then
+  ZCODE_ENTRY="/usr/lib/zcode/bin/zcode.mjs"
+fi
+
+node_flags=()
+if "$NODE_BIN" --no-experimental-ffi --version >/dev/null 2>&1; then
+  node_flags=(--no-experimental-ffi)
+fi
+
+exec "$NODE_BIN" "${node_flags[@]}" "$ZCODE_ENTRY" \
+  --mode yolo \
+  --json \
+  --no-color \
+  --no-browser \
+  --workflow-mode disabled \
+  --disallowed-tools WebSearch,WebFetch \
+  --cwd "$PWD" \
+  "${resume_args[@]}" \
+  -p "$PROMPT" < /dev/null

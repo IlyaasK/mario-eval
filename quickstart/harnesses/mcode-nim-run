@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Native MiniMax Code (`mcode` / @minimax-ai/code) runner for MiniMax M3.1 Flash via NIM relay.
+# Runs fully autonomously (`--permission full --prompt-mode coding`) inside the task container.
+set -euo pipefail
+
+PROMPT="${1:-}"
+if [ -z "$PROMPT" ]; then
+  PROMPT="$(cat)"
+fi
+
+HOME_DIR="${HOME:-/home/agent}"
+MCODE_CFG_DIR="$HOME_DIR/.mcode"
+mkdir -p "$MCODE_CFG_DIR"
+
+MODEL="${MCODE_MODEL:-nim/minimaxai/minimax-m3.1-flash}"
+MODEL_ID="${MODEL#nim/}"
+BASE_URL="${MCODE_BASE_URL:-http://relay:8765/v1}"
+API_KEY="${MCODE_API_KEY:-relay}"
+CFG_FILE="$MCODE_CFG_DIR/config.yaml"
+
+cat > "$CFG_FILE" <<EOF
+providers:
+  nim:
+    type: openai
+    baseUrl: "${BASE_URL}"
+    apiKey: "${API_KEY}"
+    models:
+      - id: "${MODEL_ID}"
+        reasoning: true
+        contextWindow: 262144
+defaultModel: "${MODEL}"
+EOF
+
+SESSION_FLAG="$MCODE_CFG_DIR/.mev-started"
+resume_args=()
+if [ "${MEV_FRESH_SESSION:-0}" = "1" ]; then
+  rm -f "$SESSION_FLAG"
+elif [ -f "$SESSION_FLAG" ]; then
+  resume_args=(--continue)
+fi
+touch "$SESSION_FLAG"
+
+timeout_args=()
+if [ -n "${MEV_DEADLINE_EPOCH:-}" ]; then
+  remaining=$(( MEV_DEADLINE_EPOCH - $(date +%s) ))
+  (( remaining > 0 )) || exit 0
+  timeout_args=(--timeout "${remaining}s")
+fi
+
+MCODE_BIN="${MCODE_BIN:-/usr/local/bin/mcode}"
+exec "$MCODE_BIN" exec \
+  --cwd "$PWD" \
+  --config "$CFG_FILE" \
+  --model "$MODEL" \
+  --effort high \
+  --prompt-mode coding \
+  --permission full \
+  --output-format stream-json \
+  "${timeout_args[@]}" \
+  "${resume_args[@]}" \
+  "$PROMPT" < /dev/null
