@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mario-eval-env"
+version = "6.0.0"
+description = "Prime Intellect verifiers v1 / Harbor environment package for Mario Eval v6.0 (Super Mario 64 N64 optimization)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+verifiers = ["verifiers[harbor]>=1.0.0"]
+
+[project.entry-points."verifiers.environments"]
+mario-eval = "verifiers_env.mario_eval_env:load_environment"
+
+[tool.setuptools]
+packages = ["verifiers_env"]
+package-dir = {"verifiers_env" = "."}
