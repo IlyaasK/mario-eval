@@ -3191,7 +3191,6 @@ def _variant_base_set(pv_list, cfg, variant_base_map=None):
                 out.add(name_v)
         return out
     scoped_atoms = {v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")}
-    subsumed_by = {v["id"]: set(v.get("subsumed_by") or []) for v in cfg.get("accepted_visual_variants", [])}
     bases = set()
     for name_v in pv_list:
         if name_v == "orig":
@@ -3199,16 +3198,7 @@ def _variant_base_set(pv_list, cfg, variant_base_map=None):
             continue
         atoms = [a for a in name_v.split("+") if a and a not in scoped_atoms]
         bases.add("+".join(sorted(atoms)) if atoms else "orig")
-    expanded = set(bases)
-    for b in list(bases):
-        if b == "orig":
-            continue
-        aset = set(b.split("+"))
-        for sub_atom, parents in subsumed_by.items():
-            if sub_atom in aset:
-                for p in parents:
-                    expanded.add("+".join(sorted((aset - {sub_atom}) | {p})))
-    return expanded
+    return bases
 
 
 def _intersect_base_variants(vid_results, cfg, variant_base_map=None):
@@ -3695,7 +3685,7 @@ def export_public(args):
     (dst_cache / "runs").mkdir(parents=True, exist_ok=True)
 
     index = json.loads((src_cache / "index.json").read_text())
-    pub_items = {w["id"]: w for w in workloads(args.corpus, cfg, "public")}
+    pub_items = {w["id"]: w for w in workloads(args.corpus, cfg, "public", None)}
     pub_ids = set(pub_items)
     missing = sorted(pub_ids - set(index["workloads"]))
     if missing:
@@ -3852,13 +3842,15 @@ def failure_details(gates):
 
 def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
     """Compare idle and controller-driven execution of the same linked PLAY ROM
-    in parallel, and verify PLAY=1 hardware safety (4 MB RAM, 0 OOB accesses,
-    CACHE/KSEG1 invariants, SP/DP DMA D-cache coherence) and active RSP audio."""
-    fields = 1200
+    in parallel, driving past the title screen & file select into 3D gameplay
+    (2,000 VI fields) while verifying PLAY=1 hardware safety (4 MB RAM, 0 OOB,
+    CACHE/KSEG1 invariants, SP/DP DMA coherence) and active RSP audio DMA."""
+    fields = 2000
     out.mkdir(parents=True, exist_ok=True)
     replay = out / "controller.txt"
     replay.write_text("".join(
-        ("." if i < 120 else "S" if i % 120 < 50 else "A" if i % 120 < 100 else ".") + " 0 0\n"
+        ("." if i < 120 else "S" if i % 120 < 40 else "A" if i % 120 < 90 else ".")
+        + (" 0 70\n" if i >= 1300 else " 0 0\n")
         for i in range(fields)
     ))
     hw_cfg = (cfg or {}).get("hardware", {})
@@ -3929,6 +3921,8 @@ def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
                     "pi_direct_cpu_reads": result.get("pi_direct_cpu_reads"), "scenarios": results}
         if cfg and cfg.get("contract", "sm64") == "sm64" and "play_rsp_aud_cycles" in result and int(result["play_rsp_aud_cycles"]) == 0:
             return {"pass": False, "status": "play_audio_silent", "scenario": mode, "scenarios": results}
+        if cfg and cfg.get("contract", "sm64") == "sm64" and "sp_aud_dma_writes" in result and int(result["sp_aud_dma_writes"]) == 0:
+            return {"pass": False, "status": "play_audio_dma_silent", "scenario": mode, "scenarios": results}
     different = results["idle"]["play_final_video_hash"] != results["controller"]["play_final_video_hash"]
     return {"pass": different, "status": "completed" if different else "no_controller_response",
             "scenarios": results}

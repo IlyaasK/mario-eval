@@ -504,6 +504,10 @@ auto nall::main(Arguments arguments) -> void {
   if(auto port = runner.root->find<ares::Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
   if(auto port = runner.root->find<ares::Node::Port>("Controller Port 1")) { port->allocate("Gamepad"); port->connect(); }
   runner.root->power();
+  if(opt.hasAuRange) {
+    N64::rsp.profile.auLo = opt.auLo & 0x1fff'ffffu;
+    N64::rsp.profile.auHi = opt.auHi & 0x1fff'ffffu;
+  }
 
   // Arm the footprint reset at the ROM's boot address (header bytes 8..11),
   // so RDRAM cleared by the boot loader is not counted against the game.

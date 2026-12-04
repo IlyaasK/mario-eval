@@ -1,11 +1,11 @@
 {
- "version": "4.1",
+ "version": "6.0",
  "target": "sm64",
  "fingerprint": {
-  "grader_version": "4.1",
-  "grader_sha256": "986f362b28e470bf019d26781094d73e7c1ae72bc923ce606661a9613aed469a",
-  "n64run_sha256": "bf65fcc229c04d7c7b4288c4933486eb27720ba5049f546adc5d0ccf5e5926f7",
-  "corpus_config_sha256": "996ad14a15af2a49c6116e57f0ae379621f6f364d5ff7608188152b3d2bd7e70",
+  "grader_version": "6.0",
+  "grader_sha256": "e4b9962371de64e27dba60c86ff597bb8dc4504d67c1c1ef6fb9e92a5c305b75",
+  "n64run_sha256": "21c917ac660ab14fe16b8bedc94b199f2b21cbfde6405d251672f8335253a5cf",
+  "corpus_config_sha256": "bd9d6b85ff989b70bf742575e62c77dec1899d66535a2ceb1b530f90981dbaf1",
   "reference_rom_sha256": "11c6f089306e988abe0281b1258d76fa21a50cb89d38b1f96066980b773e625d"
  },
  "gates": {
@@ -90,5 +90,5 @@
   ],
   "public_only_pass": false
  },
- "grader_seconds": 1.1
+ "grader_seconds": 1.2
 }

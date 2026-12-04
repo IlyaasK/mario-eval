@@ -156,7 +156,10 @@ if p.is_file():
         gh = d.get("git_head") or "?"
         tag = " [fast]" if d.get("fast") else ""
         dirty_tag = " [dirty]" if d.get("git_dirty") else ""
-        msg = f"status={st}{tag}{dirty_tag} speedup={sp}x vs_o2={vo}x ({gh})"
+        valid_sps = [float((r.get("speedups") or {}).get(profile) or 0.0) for r in recs if r.get("status") == "valid" and r.get("profile_valid", True)]
+        best_sp = max(valid_sps) if valid_sps else 0.0
+        best_tag = f" best_valid={best_sp:.3f}x" if best_sp > 1.0 else ""
+        msg = f"status={st}{tag}{dirty_tag} speedup={sp}x vs_o2={vo}x{best_tag} ({gh})"
         fulls = [r for r in recs if not r.get("fast")]
         if d.get("fast") and d.get("status") == "valid" and (not fulls or fulls[-1].get("status") != "valid"):
             msg += " [WARNING: latest plain 'mev check' has NOT passed — run plain 'mev check' to verify clean + PLAY=1 build!]"

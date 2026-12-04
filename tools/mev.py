@@ -333,12 +333,26 @@ def build(clean=False, quiet_stdout=False, clear_last_check_on_fail=False):
                 if r.stdout:
                     print(r.stdout, file=sys.stderr, end="")
                 sys.exit("build failed")
+            if r.stdout:
+                uopt_w = [ln.strip() for ln in r.stdout.splitlines()
+                          if "uopt: Warning: unrecognized option" in ln or "unrecognized command-line option" in ln]
+                if uopt_w:
+                    print(f"NOTE: compiler ignored {len(uopt_w)} unrecognized flag(s): {uopt_w[0][:140]}", file=sys.stderr)
         else:
             r = sh(cmd, cwd=GAME, env=make_env, stdout=sys.stderr)
             if r.returncode != 0 or not rom.exists():
                 if clear_last_check_on_fail:
                     pathlib.Path("/tmp/mev-last-check").unlink(missing_ok=True)
                 sys.exit("build failed")
+        # Fast PLAY=1 linker lint: warn immediately if sm64.ld hardcodes `mev.o` (missing in PLAY=1!)
+        ld_path = GAME / "sm64.ld"
+        if ld_path.is_file():
+            try:
+                ld_txt = ld_path.read_text(encoding="utf-8", errors="replace")
+                if re.search(r"\bmev\.o\b", ld_txt):
+                    print("WARNING: sm64.ld references `mev.o` explicitly, which is omitted in PLAY=1 builds (use a glob or omit mev.o so PLAY=1 links cleanly)!", file=sys.stderr)
+            except OSError:
+                pass
         post_sha = _rom_sha(rom)
         post_mtime = rom.stat().st_mtime
         rebuilt = (pre_sha is None) or (post_sha != pre_sha) or (post_mtime != pre_mtime)

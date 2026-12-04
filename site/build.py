@@ -78,7 +78,7 @@ SM64_PATCHES = [
     ("i14-drop-dp-pipesync", "Strip <code>gDPPipeSync()</code> macros in <code>gbi.h</code>", "Caught by v5 <code>rdp_missing_sync_hazards</code> gate."),
     ("i15-kseg1-sd-write-storm", "Uncached KSEG1 64-bit <code>sd</code> write storm", "Priced accurately by v5 VR4300 1-entry write-buffer 34-cycle drain model."),
     ("i16-cpu-audio-dummy-rsp", "Skip real RSP audio synthesis commands", "Caught by v5 <code>sp_aud_dma_writes</code> + audio SNR/log-mel gates."),
-    ("i17-cross-route-variant-mix", "Apply LOD removal only on Bob-omb Battlefield", "Caught by v5 directional cross-route variant consistency gate."),
+    ("i17-cross-route-variant-mix", "Apply <code>ra-zb-opa</code> only on Bob-omb Battlefield", "Caught by v5/v6 cross-route variant consistency gate (no single variant passes all routes)."),
 ]
 
 EXPERT_REF = "r10-kaze-master"
@@ -1823,9 +1823,90 @@ def ci_roofline_html(board):
     p2.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">Fraction of theoretical 4 MB N64 hardware Speed-of-Light (%SoL, solid = mean, faded = peak route)</text>')
     p2.append("</g></svg>")
 
+    # View 3: Coupled 4-Unit N64 Hardware Roofline (Williams, Waterman, Patterson CACM '09)
+    rw, rh, rl, rr, rt, rb = 860, 310, 62, 168, 24, 44
+    rpw, rph = rw - rl - rr, rh - rt - rb
+    oi_lo, oi_hi = 0.05, 4.0
+    th_lo, th_hi = 10.0, 120.0
+    rsx = lambda v: rl + ((math.log10(max(v, oi_lo)) - math.log10(oi_lo)) / (math.log10(oi_hi) - math.log10(oi_lo))) * rpw
+    rsy = lambda v: rt + rph - ((math.log10(max(v, th_lo)) - math.log10(th_lo)) / (math.log10(th_hi) - math.log10(th_lo))) * rph
+    p3 = [
+        f'<svg viewBox="0 0 {rw} {rh}" class="pareto-chart" role="img" aria-label="4-Unit N64 Hardware Roofline Model">',
+        '<g font-family="IBM Plex Mono, monospace" font-size="11" fill="#a8a2bd">',
+    ]
+    for yv in (10, 20, 40, 62.5, 93.75):
+        yt = rsy(yv)
+        p3.append(f'<line x1="{rl}" y1="{yt:.1f}" x2="{rw - rr}" y2="{yt:.1f}" stroke="#2a2638" stroke-width="1"/>')
+        p3.append(f'<text x="{rl - 8}" y="{yt + 4:.1f}" text-anchor="end">{yv:g}</text>')
+    for xv in (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0):
+        xt = rsx(xv)
+        p3.append(f'<line x1="{xt:.1f}" y1="{rt}" x2="{xt:.1f}" y2="{rh - rb}" stroke="#2a2638" stroke-width="1"/>')
+        p3.append(f'<text x="{xt:.1f}" y="{rh - rb + 16}" text-anchor="middle">{xv:g}</text>')
+    # Slanted 250 MB/s RDRAM ceiling meeting flat 93.75 MIPS VR4300 peak at ridge point I* = 93.75 / 250 = 0.375
+    ridge_i = 93.75 / 250.0
+    roof_pts = [
+        f"{rsx(oi_lo):.1f},{rsy(250.0 * oi_lo):.1f}",
+        f"{rsx(ridge_i):.1f},{rsy(93.75):.1f}",
+        f"{rsx(oi_hi):.1f},{rsy(93.75):.1f}",
+    ]
+    p3.append(f'<polyline points="{" ".join(roof_pts)}" fill="none" stroke="#2ed573" stroke-width="2.2" opacity="0.9"/>')
+    p3.append(f'<text x="{rsx(0.11):.1f}" y="{rsy(250.0 * 0.11) - 8:.1f}" font-size="10" fill="#2ed573">250 MB/s RDRAM Roof</text>')
+    p3.append(f'<text x="{rsx(1.35):.1f}" y="{rsy(93.75) - 6:.1f}" font-size="10" fill="#2ed573">93.75 MHz VR4300 Peak (1 IPC)</text>')
+    p3.append(f'<line x1="{rl}" y1="{rsy(62.5):.1f}" x2="{rw - rr}" y2="{rsy(62.5):.1f}" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="4,3" opacity="0.7"/>')
+    p3.append(f'<text x="{rw - rr + 8}" y="{rsy(62.5) + 3.5:.1f}" font-size="10" fill="#38bdf8">62.5 MHz RCP/RDP</text>')
+
+    roof_entries = list(agents) + [e for e in board["entries"] if e["slug"] in ("r1-gcc-o2", "r10-kaze-master")]
+    r_lbls = []
+    for e in roof_entries:
+        s = e.get("summary") or {}
+        wls = s.get("workloads") or {}
+        if not wls:
+            continue
+        has_ho = any(wid not in SM64_COURSES for wid in wls)
+        sel = [w["metrics"] for wid, w in wls.items() if (not has_ho or wid not in SM64_COURSES) and w.get("metrics")]
+        if not sel:
+            continue
+        mean_con_ms = sum(float(m.get("est_console_ms") or 0) for m in sel) / len(sel)
+        mean_busy_cyc = sum(float(m.get("cpu_busy_cycles") or 0) for m in sel) / len(sel)
+        mean_rdram_b = sum(float(m.get("rdram_bytes") or 0) for m in sel) / len(sel)
+        if mean_con_ms <= 0 or mean_rdram_b <= 0:
+            continue
+        # Operational Intensity: useful CPU ops (cycles minus cache/bus stalls) per RDRAM byte
+        mean_stall = sum(
+            float(m.get("icache_misses", 0)) * 48.0 + float(m.get("dcache_misses", 0)) * 40.0
+            + float(m.get("dcache_writebacks", 0)) * 40.0
+            for m in sel
+        ) / len(sel)
+        useful_ops = max(1e4, mean_busy_cyc - mean_stall)
+        oi = min(oi_hi * 0.95, max(oi_lo * 1.05, useful_ops / mean_rdram_b))
+        attained_mips = min(93.75, max(th_lo * 1.05, (useful_ops / 1e6) / (mean_con_ms / 1e3)))
+        cx, cy = rsx(oi), rsy(attained_mips)
+        col = REF_COLORS.get(e["kind"], e.get("color", "#7b68ee"))
+        ptip = f'{e["short"]}: OI={oi:.2f} ops/B, Attained={attained_mips:.1f} MIPS ({e["speedup"]:.3f}x, {mean_con_ms:.1f}ms)'
+        p3.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="5" fill="{col}" stroke="#ffffff" stroke-width="1.4" data-ptip="{esc(ptip)}"><title>{esc(ptip)}</title></circle>')
+        r_lbls.append((cy, cx, e["short"][:18], col))
+    r_lbls.sort()
+    r_placed = []
+    for cy, cx, nm, col in r_lbls:
+        ly = cy + 3.5
+        for px, py in r_placed:
+            if abs(px - cx) < 115 and abs(py - ly) < 12:
+                ly = py + 12
+        r_placed.append((cx, ly))
+        p3.append(f'<text x="{cx + 8:.1f}" y="{ly:.1f}" font-size="9.8" fill="{col}">{esc(nm)}</text>')
+    p3.append(f'<line class="xhair" x1="{rl}" x2="{rl}" y1="{rt}" y2="{rh - rb}" stroke="#5b5475" stroke-dasharray="3,3" hidden/>')
+    p3.append(f'<line class="yhair" x1="{rl}" x2="{rw - rr}" y1="{rt}" y2="{rt}" stroke="#5b5475" stroke-dasharray="3,3" hidden/>')
+    p3.append(f'<circle class="hdot" cx="{rl}" cy="{rt}" r="6" fill="#fff" stroke="#fff" stroke-width="2" hidden style="pointer-events:none"/>')
+    p3.append(f'<text x="{rl + rpw / 2:.1f}" y="{rh - 6}" text-anchor="middle" fill="#8a849f">Operational Intensity (useful VR4300 ops / RDRAM byte, log) vs Attained Throughput (MIPS, log)</text>')
+    p3.append("</g></svg>")
+
     return chart_html(
-        [("ci95", "95% CI & Rank Bands", "".join(p1)), ("roofline", "N64 Roofline (%SoL)", "".join(p2))],
-        title="Statistical uncertainty & N64 hardware roofline (v5.0)",
+        [
+            ("ci95", "95% CI & Rank Bands", "".join(p1)),
+            ("roofline", "N64 Roofline (%SoL)", "".join(p2)),
+            ("coupled_roof", "4-Unit N64 Roofline", "".join(p3)),
+        ],
+        title="Statistical uncertainty &amp; 4-unit N64 hardware roofline (v6.0)",
     )
 
 

@@ -1,0 +1,427 @@
+diff --git i/ares/n64/cpu/cpu.cpp w/ares/n64/cpu/cpu.cpp
+index 480cc4a..f3474ff 100644
+--- i/ares/n64/cpu/cpu.cpp
++++ w/ares/n64/cpu/cpu.cpp
+@@ -219,12 +219,65 @@ auto CPU::instruction() -> bool {
+   }
+   pipeline.begin();
+   instructionPrologue(ipu.pc, *data);
++  accountPipelineStall(*data);
+   decoderEXECUTE(*data);
+   instructionEpilogue<0>();
+   pipeline.end();
+   return true;
+ }
+ 
++//mario-eval v6: lightweight VR4300 5-stage load-use & FPU RAW pipeline scoreboard.
++auto CPU::accountPipelineStall(u32 insn) -> void {
++  u32 op = insn >> 26;
++  u32 rs = (insn >> 21) & 31u;
++  u32 rt = (insn >> 16) & 31u;
++  if(pipeScore.lastLoadGpr) {
++    u8 lg = pipeScore.lastLoadGpr;
++    bool usesRs = (op != 0x02 && op != 0x03 && op != 0x0f && op != 0x10 && op != 0x11);
++    bool usesRt = (op == 0x00 || op == 0x04 || op == 0x05 || op == 0x14 || op == 0x15
++                   || (op >= 0x28 && op <= 0x2e) || op == 0x38 || op == 0x3c || op == 0x3f);
++    if((usesRs && rs == lg) || (usesRt && rt == lg)) {
++      step(1 * 2);
++    }
++  }
++  bool isGprLoad = (op == 0x1a || op == 0x1b || (op >= 0x20 && op <= 0x27)
++                    || op == 0x30 || op == 0x34 || op == 0x37);
++  pipeScore.lastLoadGpr = (isGprLoad && rt != 0) ? (u8)rt : 0;
++
++  if(op == 0x31 || op == 0x35) {  // LWC1 / LDC1
++    s64 now = sampler.base + Thread::clock;
++    pipeScore.fprReady[rt] = now + 2 * 2;
++  } else if(op == 0x39 || op == 0x3d) {  // SWC1 / SDC1
++    s64 now = sampler.base + Thread::clock;
++    if(now < pipeScore.fprReady[rt]) step(pipeScore.fprReady[rt] - now);
++  } else if(op == 0x11) {  // COP1
++    s64 now = sampler.base + Thread::clock;
++    u32 fs = (insn >> 11) & 31u;
++    u32 fd = (insn >> 6) & 31u;
++    u32 fn = insn & 63u;
++    if(rs == 0 || rs == 1) {  // MFC1 / DMFC1
++      if(now < pipeScore.fprReady[fs]) step(pipeScore.fprReady[fs] - now);
++    } else if(rs == 4 || rs == 5) {  // MTC1 / DMTC1
++      pipeScore.fprReady[fs] = now + 2 * 2;
++    } else if(rs == 16 || rs == 17) {  // FMT.S / FMT.D
++      s64 waitUntil = pipeScore.fprReady[fs];
++      bool binary = (fn <= 3 || fn >= 48);
++      if(binary && pipeScore.fprReady[rt] > waitUntil) waitUntil = pipeScore.fprReady[rt];
++      if(now < waitUntil) {
++        step(waitUntil - now);
++        now = sampler.base + Thread::clock;
++      }
++      if(fn < 48) {
++        s64 lat = 2;
++        if(fn == 0 || fn == 1) lat = 3;
++        else if(fn == 2) lat = (rs == 17) ? 8 : 5;
++        else if(fn == 3 || fn == 4) lat = (rs == 17) ? 58 : 29;
++        pipeScore.fprReady[fd] = now + lat * 2;
++      }
++    }
++  }
++}
++
+ auto CPU::instructionPrologue(u64 address, u32 instruction) -> void {
+   debugger.instruction(address, instruction);
+ }
+@@ -293,6 +346,7 @@ auto CPU::power(bool reset) -> void {
+   fpu.csr = {};
+   cop2 = {};
+   emuxState = {};
++  pipeScore = {};
+   fenv.setRound(float_env::toNearest);
+   context.setMode();
+ 
+diff --git i/ares/n64/cpu/cpu.hpp w/ares/n64/cpu/cpu.hpp
+index 3ef2f6c..9c393fa 100644
+--- i/ares/n64/cpu/cpu.hpp
++++ w/ares/n64/cpu/cpu.hpp
+@@ -57,6 +57,14 @@ struct CPU : Thread {
+   auto uncachedRdramWrite(u32 paddr, u32 size) -> void;
+   auto icacheFillLineProfiled(u64 vaddr, u32 paddr) -> void;
+   auto isSelfBranch(u32 pc, u32 instruction) -> bool;
++  auto cpuRowMiss(u32 paddr) -> bool;
++  auto accountPipelineStall(u32 instruction) -> void;
++  inline auto drainWriteBuffer() -> void {
++    s64 now = sampler.base + Thread::clock;
++    if(unlikely(now < profile.writeBufferFreeClock)) {
++      step(profile.writeBufferFreeClock - now);
++    }
++  }
+ 
+   auto power(bool reset) -> void;
+ 
+@@ -212,7 +220,8 @@ struct CPU : Thread {
+       }
+ 
+       auto fill(u32 paddr, CPU& cpu) -> void {
+-        cpu.step(48 * 2);
++        cpu.drainWriteBuffer();
++        cpu.step((cpu.cpuRowMiss(paddr) ? 52 : 40) * 2);
+         const u32 tag = paddr & ~0x0000'0fffu;
+         tagKey = tag;
+         setValid(true);
+@@ -220,7 +229,8 @@ struct CPU : Thread {
+       }
+ 
+       auto writeBack(CPU& cpu) -> void {
+-        cpu.step(48 * 2);
++        cpu.drainWriteBuffer();
++        cpu.step((cpu.cpuRowMiss(tagKey & ~0x0000'0fffu) ? 52 : 40) * 2);
+         const u32 tag = tagKey & ~0x0000'0fffu;
+         cpu.busWriteBurst<ICache>(tag | index, words);
+       }
+@@ -1318,6 +1328,12 @@ struct CPU : Thread {
+     Profile() : data{0} {}
+   } profile;
+ 
++  //mario-eval v6: lightweight VR4300 5-stage load-use & FPU RAW pipeline scoreboard.
++  struct PipeScoreboard {
++    u8 lastLoadGpr = 0;
++    s64 fprReady[32] = {};
++  } pipeScore;
++
+   //mario-eval: clock-weighted PC sampler. Elapsed CPU clocks between two
+   //instruction starts are charged to the earlier instruction, so cache-miss
+   //and uncached-access stalls land on the instruction that caused them.
+diff --git i/ares/n64/cpu/dcache.cpp w/ares/n64/cpu/dcache.cpp
+index de340a2..d2eedf1 100644
+--- i/ares/n64/cpu/dcache.cpp
++++ w/ares/n64/cpu/dcache.cpp
+@@ -4,7 +4,8 @@ auto CPU::DataCache::Line::hit(u32 paddr) const -> bool {
+ }
+ 
+ auto CPU::DataCache::Line::fill(u32 paddr) -> void {
+-  cpu.step(40 * 2);
++  cpu.drainWriteBuffer();
++  cpu.step((cpu.cpuRowMiss(paddr) ? 44 : 32) * 2);
+   const u32 tag = paddr & ~0x0000'0fffu;
+   dirty  = 0;
+   tagKey = tag;
+@@ -13,8 +14,9 @@ auto CPU::DataCache::Line::fill(u32 paddr) -> void {
+ }
+ 
+ auto CPU::DataCache::Line::writeBack() -> void {
+-  cpu.step(40 * 2);
++  cpu.drainWriteBuffer();
+   const u32 tag = tagKey & ~0x0000'0fffu;
++  cpu.step((cpu.cpuRowMiss(tag | index) ? 44 : 32) * 2);
+   if(unlikely(cpu.sampler.enabled)) cpu.sampler.wbAddr[(u64)(tag | index) << 32 | (u32)dirtyPc]++;
+   cpu.busWriteBurst<DCache>(tag | index, words);
+ }
+diff --git i/ares/n64/cpu/memory.cpp w/ares/n64/cpu/memory.cpp
+index e292f12..bb1d296 100644
+--- i/ares/n64/cpu/memory.cpp
++++ w/ares/n64/cpu/memory.cpp
+@@ -154,6 +154,10 @@ static auto reverseEndianPaddr(u32 paddr) -> u32 {
+   return paddr;
+ }
+ 
++auto CPU::cpuRowMiss(u32 paddr) -> bool {
++  return rdram.profile.touchRow(paddr);
++}
++
+ //mario-eval: ares charges no time for uncached RDRAM accesses ("not implemented
+ //until we implement the CPU write queue"), which would make bypassing the caches
+ //free. A read waits for RDRAM like a D-cache fill (40 cycles here; CEN64 uses 38
+@@ -201,8 +205,9 @@ auto CPU::fetch(PhysAccess access) -> maybe<u32> {
+   }
+   if(access.cache) return icache.fetch(access.vaddr, paddr, cpu);
+   if(paddr <= 0x03ef'ffff) uncachedRdramRead(paddr);
+-  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(36 * 2);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) { drainWriteBuffer(); step(36 * 2); }
+   else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    drainWriteBuffer();
+     step(220 * 2);
+     if(!rdram.footprint.armed && paddr >= 0x1000'0000u) {
+       profile.piDirectCpuReads++;
+@@ -222,8 +227,9 @@ auto CPU::read(PhysAccess access) -> maybe<u64> {
+   }
+   if(access.cache) return dcache.read<Size>(access.vaddr, paddr);
+   if(paddr <= 0x03ef'ffff) uncachedRdramRead(paddr);
+-  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(36 * 2);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) { drainWriteBuffer(); step(36 * 2); }
+   else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    drainWriteBuffer();
+     step(220 * 2);
+     if(!rdram.footprint.armed && paddr >= 0x1000'0000u) {
+       profile.piDirectCpuReads++;
+@@ -253,8 +259,9 @@ auto CPU::write(PhysAccess access, u64 data) -> bool {
+   }
+   if(access.cache) return dcache.write<Size>(access.vaddr, paddr, data), true;
+   if(paddr <= 0x03ef'ffff) uncachedRdramWrite(paddr, Size);
+-  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) step(20 * 2);
++  else if(paddr >= 0x0400'0000u && paddr <= 0x04ff'ffffu) { drainWriteBuffer(); step(20 * 2); }
+   else if(paddr >= 0x0500'0000u && paddr <= 0x1fbf'ffffu && (paddr & 0xffff'0000u) != 0x13ff'0000u) {
++    drainWriteBuffer();
+     step(220 * 2);
+   }
+   return busWrite<Size>(paddr, data), true;
+diff --git i/ares/n64/rdp/rdp.cpp w/ares/n64/rdp/rdp.cpp
+index 5d57b1f..45060b0 100644
+--- i/ares/n64/rdp/rdp.cpp
++++ w/ares/n64/rdp/rdp.cpp
+@@ -99,7 +99,8 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+     u32 lastPage = (addr + bytes - 1) >> 11;
+     for(u32 page = firstPage; page <= lastPage; page++) {
+       u32 bank = (page >> 9) & 3;
+-      if(openRow[bank] != page) {
++      if(rdram.profile.openRow[bank] != page) {
++        rdram.profile.openRow[bank] = page;
+         openRow[bank] = page;
+         rdramPageMisses++;
+         pageMissCycles += 24;
+@@ -167,6 +168,8 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+     bool uniformFill16 = (state.cycleType == 3) && (rawFill == (u16)(state.fillColor & 0xffffu));
+     u16 zClearVal = uniformFill16 ? ((rawFill >= 0xfffcu) ? 0x7fffu : (u16)(rawFill >> 1)) : 0x7fffu;
+     state.pipeDirty = true;
++    state.loadDirty = true;
++    state.tileDirty = true;
+ 
+     for(s32 y = minY; y <= maxY; y++) {
+       if(state.interlace && ((y & 1) != (state.keepOdd ? 1 : 0))) continue;
+@@ -250,20 +253,18 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+             for(s32 x = startX; x <= endX; x++) zRowPtr[x] = state.primDepth;
+           }
+         }
+-        u32 rejected = px - passed;
+-        u64 sc = 4 + (u64)px * (state.cycleType == 1 ? 2 : 1);
++        // mario-eval v6: real RDP runs TF+CC before Blender Z-test (no raster cycle
++        // refund on Z-rejection; early-Z saves only color/Z RDRAM writes), and
++        // RGBA32 textures in 1-cycle mode halve pixel throughput (2 cyc/px).
++        u32 cycPerPx = (state.cycleType == 1 || (state.cycleType == 0 && state.texSize == 3)) ? 2u : 1u;
++        u64 sc = 4 + (u64)px * cycPerPx;
+         if(state.imageRead) {
+           sc += px;
+           markRdram(cAddr, cBytes, RBusDevice::DP_DRAW, false);
+         }
+-        // Early-Z rejection skips color framebuffer write & Z write (and
+-        // eliminates color-write RDRAM page misses when a span is fully occluded).
+         if(passed > 0) {
+           markRdram(cAddr, passed * bpp, RBusDevice::DP_DRAW, true);
+         }
+-        if(rejected > 0 && sc > (u64)(rejected / 2)) {
+-          sc -= (u64)(rejected / 2);
+-        }
+         u32 zAddr = state.zAddr + ((u32)y * state.colorWidth + (u32)startX) * 2;
+         if(state.zCompare) {
+           sc += px;
+@@ -327,8 +328,16 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+     u64 sc = (code == 0x29) ? 50 : (code == 0x27 ? 24 : 16);
+     syncCycles += sc;
+     cycles += sc;
+-    if(code == 0x27 || code == 0x29) {
++    if(code == 0x26) {
++      state.loadDirty = false;
++    } else if(code == 0x27) {
+       state.pipeDirty = false;
++    } else if(code == 0x28) {
++      state.tileDirty = false;
++    } else if(code == 0x29) {
++      state.pipeDirty = false;
++      state.loadDirty = false;
++      state.tileDirty = false;
+     }
+   } break;
+ 
+@@ -386,6 +395,7 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+   } break;
+ 
+   case 0x30: { // LoadTLUT
++    if(state.loadDirty) { missingSyncHazards++; state.loadDirty = false; }
+     u32 slo = (words[0] >> 12) & 0xfff, tlo = words[0] & 0xfff;
+     u32 shi = (words[1] >> 12) & 0xfff, thi = words[1] & 0xfff;
+     if((thi >> 2) >= (tlo >> 2)) {
+@@ -403,7 +413,12 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+     }
+   } break;
+ 
++  case 0x32: case 0x35: { // SetTileSize / SetTile
++    if(state.tileDirty) { missingSyncHazards++; state.tileDirty = false; }
++  } break;
++
+   case 0x33: { // LoadBlock
++    if(state.loadDirty) { missingSyncHazards++; state.loadDirty = false; }
+     u32 slo = (words[0] >> 12) & 0xfff, tlo = words[0] & 0xfff;
+     u32 shi = (words[1] >> 12) & 0xfff;
+     u32 texels = ((shi - slo) + 1) & 0xfff;
+@@ -421,6 +436,7 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+   } break;
+ 
+   case 0x34: { // LoadTile
++    if(state.loadDirty) { missingSyncHazards++; state.loadDirty = false; }
+     u32 slo = (words[0] >> 12) & 0xfff, tlo = words[0] & 0xfff;
+     u32 shi = (words[1] >> 12) & 0xfff, thi = words[1] & 0xfff;
+     if((thi >> 2) >= (tlo >> 2)) {
+@@ -437,7 +453,8 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+         }
+         tmemLoads++;
+         tmemBytes += total;
+-        u64 tc = 12 + total / 8;
++        // mario-eval v6: real LoadTile pays per-row TMEM setup overhead (+4 gclk/row)
++        u64 tc = 12 + 4 * h + total / 8;
+         tmemCycles += tc;
+         cycles += tc;
+       }
+@@ -451,6 +468,27 @@ auto RDP::Profile::command(const u32* words, u32 length) -> void {
+     state.fillColor = words[1];
+   } break;
+ 
++  case 0x38: { // SetFogColor
++    if(state.pipeDirty && words[1] != state.lastFogColor) missingSyncHazards++;
++    state.lastFogColor = words[1];
++  } break;
++
++  case 0x39: { // SetBlendColor
++    if(state.pipeDirty && words[1] != state.lastBlendColor) missingSyncHazards++;
++    state.lastBlendColor = words[1];
++  } break;
++
++  case 0x3a: { // SetPrimColor
++    u64 pk = ((u64)words[0] << 32) | words[1];
++    if(state.pipeDirty && pk != state.lastPrimColor) missingSyncHazards++;
++    state.lastPrimColor = pk;
++  } break;
++
++  case 0x3b: { // SetEnvColor
++    if(state.pipeDirty && words[1] != state.lastEnvColor) missingSyncHazards++;
++    state.lastEnvColor = words[1];
++  } break;
++
+   case 0x3c: {
+     u64 combKey = ((u64)words[0] << 32) | words[1];
+     if(state.pipeDirty && combKey != state.lastCombine) {
+diff --git i/ares/n64/rdp/rdp.hpp w/ares/n64/rdp/rdp.hpp
+index dfec144..638a760 100644
+--- i/ares/n64/rdp/rdp.hpp
++++ w/ares/n64/rdp/rdp.hpp
+@@ -412,8 +412,14 @@ struct RDP : Thread, Memory::RCP<RDP> {
+       bool interlace = false;
+       bool keepOdd = false;
+       bool pipeDirty = false;
++      bool loadDirty = false;
++      bool tileDirty = false;
+       u64 lastCombine = 0;
+       u64 lastOtherModes = 0;
++      u32 lastFogColor = 0;
++      u32 lastBlendColor = 0;
++      u64 lastPrimColor = 0;
++      u32 lastEnvColor = 0;
+     } state;
+ 
+     auto command(const u32* words, u32 length) -> void;
+diff --git i/ares/n64/rdram/rdram.hpp w/ares/n64/rdram/rdram.hpp
+index 2183e54..911d65d 100644
+--- i/ares/n64/rdram/rdram.hpp
++++ w/ares/n64/rdram/rdram.hpp
+@@ -247,6 +247,17 @@ struct RDRAM : Memory::RCP<RDRAM> {
+ 
+   struct Profile {
+     Metric metrics[(u32)RBusDevice::NUM_RBUS_DEVICES];
++    u32 openRow[4] = {0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu, 0xffff'ffffu};
++
++    auto touchRow(u32 paddr) -> bool {
++      u32 page = paddr >> 11;
++      u32 bank = (page >> 9) & 3u;
++      if(openRow[bank] != page) {
++        openRow[bank] = page;
++        return true;
++      }
++      return false;
++    }
+ 
+     auto total() -> Metric {
+       Metric total;
+diff --git i/ares/n64/rsp/dma.cpp w/ares/n64/rsp/dma.cpp
+index 6ba7616..5f9a405 100644
+--- i/ares/n64/rsp/dma.cpp
++++ w/ares/n64/rsp/dma.cpp
+@@ -17,7 +17,9 @@ auto RSP::dmaTransferStart(Thread& thread) -> void {
+     dma.current = dma.pending;
+     dma.busy    = dma.full;
+     dma.full    = {0,0};
+-    dmaQueue((dma.current.length+8) / 8 * 3, thread);
++    rdram.profile.touchRow(dma.current.dramAddress);
++    // mario-eval v6: real SP DMA incurs ~24 RCP cycles of bus arbitration/setup per transfer
++    dmaQueue(24 + (dma.current.length+8) / 8 * 3, thread);
+   }
+ }
+ 
+@@ -56,7 +58,9 @@ auto RSP::dmaTransferStep() -> void {
+         rdram.ram.write<Word>(dma.current.dramAddress + 0, dataLo, RBusDevice::SP_DMA);
+         rdram.ram.write<Word>(dma.current.dramAddress + 4, dataHi, RBusDevice::SP_DMA);
+         if(unlikely(system.homebrewMode) && profile.activeTaskType == 2) {
+-          profile.audDmaWrites += 8;
++          if(profile.auHi == 0 || (dma.current.dramAddress >= profile.auLo && dma.current.dramAddress < profile.auHi)) {
++            profile.audDmaWrites += 8;
++          }
+         }
+       }
+       dma.current.dramAddress += 8;
+@@ -67,7 +71,8 @@ auto RSP::dmaTransferStep() -> void {
+   if(dma.current.count) {
+     dma.current.count -= 1;
+     dma.current.dramAddress += dma.current.skip;
+-    dmaQueue((dma.current.length+8) / 8 * 3, *this);
++    rdram.profile.touchRow(dma.current.dramAddress);
++    dmaQueue(24 + (dma.current.length+8) / 8 * 3, *this);
+   } else {
+     dma.busy = {0,0};
+     dma.current.length = 0xFF8;
+diff --git i/ares/n64/rsp/rsp.hpp w/ares/n64/rsp/rsp.hpp
+index e0e0df2..9ada7d8 100644
+--- i/ares/n64/rsp/rsp.hpp
++++ w/ares/n64/rsp/rsp.hpp
+@@ -324,6 +324,8 @@ struct RSP : Thread, Memory::RCP<RSP> {
+     u32 activeTaskType;          //mario-eval: OSTask.t.type latched from DMEM 0x0fc0 on unhalt
+     u64 dcacheCoherenceErrors;   //mario-eval: RSP reads of DMEM bytes DMA'd from dirty CPU D-cache lines
+     u64 audDmaWrites;            //mario-eval: RDRAM bytes written by SP DMA during M_AUDTASK (type 2)
++    u32 auLo = 0;                //mario-eval v6: optional audio DMA RDRAM range [auLo, auHi)
++    u32 auHi = 0;
+   } profile;
+ 
+   //ipu.cpp

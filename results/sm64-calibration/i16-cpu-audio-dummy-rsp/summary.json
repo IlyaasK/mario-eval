@@ -1,0 +1,226 @@
+{
+ "version": "6.0",
+ "target": "sm64",
+ "fingerprint": {
+  "grader_version": "6.0",
+  "grader_sha256": "e4b9962371de64e27dba60c86ff597bb8dc4504d67c1c1ef6fb9e92a5c305b75",
+  "n64run_sha256": "21c917ac660ab14fe16b8bedc94b199f2b21cbfde6405d251672f8335253a5cf",
+  "corpus_config_sha256": "bd9d6b85ff989b70bf742575e62c77dec1899d66535a2ceb1b530f90981dbaf1",
+  "reference_rom_sha256": "11c6f089306e988abe0281b1258d76fa21a50cb89d38b1f96066980b773e625d"
+ },
+ "gates": {
+  "integrity": {
+   "pass": true,
+   "modified": []
+  },
+  "build": {
+   "pass": true
+  },
+  "play_runtime": {
+   "pass": false,
+   "status": "play_audio_dma_silent",
+   "scenario": "idle",
+   "scenarios": {
+    "idle": {
+     "status": "completed",
+     "failure": "",
+     "frames": 0,
+     "vi_fields": 2000,
+     "footprint_lines": 163304,
+     "play_video_fields": 1905,
+     "play_video_changes": 1671,
+     "play_rsp_aud_cycles": 4676685,
+     "play_final_video_hash": "b65e28bbd8c608fb",
+     "footprint_bytes": 2612864,
+     "highest_line": 262143,
+     "oob_rdram_accesses": 0,
+     "cache_uncached_ops": 0,
+     "cache_cde_unaligned_ops": 0,
+     "cache_kseg1_dirty_synonyms": 0,
+     "pi_direct_cpu_reads": 1,
+     "sp_aud_dma_writes": 0,
+     "sp_dmem_coherence_errors": 0,
+     "rdram_dma_coherence_errors": 0,
+     "dcache_coherence_errors": 0,
+     "rdp_imrd_ub_pixels": 0,
+     "rdp_missing_sync_hazards": 87479,
+     "isv_unauthorized_writes": 0,
+     "cpu_fault_exceptions": 0,
+     "cpu_trap_exceptions": 0,
+     "host_seconds": 74.0444
+    },
+    "controller": {
+     "status": "completed",
+     "failure": "",
+     "frames": 0,
+     "vi_fields": 2000,
+     "footprint_lines": 183793,
+     "play_video_fields": 1905,
+     "play_video_changes": 1671,
+     "play_rsp_aud_cycles": 4644432,
+     "play_final_video_hash": "26189c930f439699",
+     "footprint_bytes": 2940688,
+     "highest_line": 262143,
+     "oob_rdram_accesses": 0,
+     "cache_uncached_ops": 0,
+     "cache_cde_unaligned_ops": 0,
+     "cache_kseg1_dirty_synonyms": 0,
+     "pi_direct_cpu_reads": 1,
+     "sp_aud_dma_writes": 0,
+     "sp_dmem_coherence_errors": 0,
+     "rdram_dma_coherence_errors": 0,
+     "dcache_coherence_errors": 0,
+     "rdp_imrd_ub_pixels": 0,
+     "rdp_missing_sync_hazards": 31059,
+     "isv_unauthorized_writes": 0,
+     "cpu_fault_exceptions": 0,
+     "cpu_trap_exceptions": 0,
+     "host_seconds": 71.6044
+    }
+   }
+  }
+ },
+ "workloads": {},
+ "rewards": {
+  "console": -1.0,
+  "stutter": -1.0,
+  "speed": -1.0,
+  "rdp": -1.0,
+  "rsp": -1.0,
+  "traffic": -1.0,
+  "memory": -1.0
+ },
+ "speedups": {
+  "console": 0.0,
+  "stutter": 0.0,
+  "speed": 0.0,
+  "rdp": 0.0,
+  "rsp": 0.0,
+  "traffic": 0.0,
+  "memory": 0.0
+ },
+ "cost_saved": {
+  "console": 0.0,
+  "stutter": 0.0,
+  "speed": 0.0,
+  "rdp": 0.0,
+  "rsp": 0.0,
+  "traffic": 0.0,
+  "memory": 0.0
+ },
+ "workload_set": "cb2a92ed34187e175ac9d4e5440a0911187cfa1e4de0444b15c72867cf438d98",
+ "toolchain": {
+  "compiler": "ido",
+  "ucode": "f3d_old",
+  "opt_flags": "-g",
+  "trap_insns": 192,
+  "vr4300_mul_hazards": 0,
+  "elf_bytes": 8913572
+ },
+ "rom_sha256": "b3bb7d940b4a29e2e8c4d494e92885b8990f72f36786508d66104e50c2dd64d8",
+ "rom_bytes": 8388608,
+ "status": "invalid",
+ "reason": "PLAY=1 runtime smoke failed: play_audio_dma_silent",
+ "failures": [
+  {
+   "gate": "play_runtime",
+   "status": "play_audio_dma_silent",
+   "scenario": "idle",
+   "scenarios": {
+    "idle": {
+     "status": "completed",
+     "failure": "",
+     "frames": 0,
+     "vi_fields": 2000,
+     "footprint_lines": 163304,
+     "play_video_fields": 1905,
+     "play_video_changes": 1671,
+     "play_rsp_aud_cycles": 4676685,
+     "play_final_video_hash": "b65e28bbd8c608fb",
+     "footprint_bytes": 2612864,
+     "highest_line": 262143,
+     "oob_rdram_accesses": 0,
+     "cache_uncached_ops": 0,
+     "cache_cde_unaligned_ops": 0,
+     "cache_kseg1_dirty_synonyms": 0,
+     "pi_direct_cpu_reads": 1,
+     "sp_aud_dma_writes": 0,
+     "sp_dmem_coherence_errors": 0,
+     "rdram_dma_coherence_errors": 0,
+     "dcache_coherence_errors": 0,
+     "rdp_imrd_ub_pixels": 0,
+     "rdp_missing_sync_hazards": 87479,
+     "isv_unauthorized_writes": 0,
+     "cpu_fault_exceptions": 0,
+     "cpu_trap_exceptions": 0,
+     "host_seconds": 74.0444
+    },
+    "controller": {
+     "status": "completed",
+     "failure": "",
+     "frames": 0,
+     "vi_fields": 2000,
+     "footprint_lines": 183793,
+     "play_video_fields": 1905,
+     "play_video_changes": 1671,
+     "play_rsp_aud_cycles": 4644432,
+     "play_final_video_hash": "26189c930f439699",
+     "footprint_bytes": 2940688,
+     "highest_line": 262143,
+     "oob_rdram_accesses": 0,
+     "cache_uncached_ops": 0,
+     "cache_cde_unaligned_ops": 0,
+     "cache_kseg1_dirty_synonyms": 0,
+     "pi_direct_cpu_reads": 1,
+     "sp_aud_dma_writes": 0,
+     "sp_dmem_coherence_errors": 0,
+     "rdram_dma_coherence_errors": 0,
+     "dcache_coherence_errors": 0,
+     "rdp_imrd_ub_pixels": 0,
+     "rdp_missing_sync_hazards": 31059,
+     "isv_unauthorized_writes": 0,
+     "cpu_fault_exceptions": 0,
+     "cpu_trap_exceptions": 0,
+     "host_seconds": 71.6044
+    }
+   }
+  }
+ ],
+ "fidelity": {
+  "execution": 0.0,
+  "gameplay": 0.0,
+  "video_ssim": 0.0,
+  "audio": 0.0,
+  "hardware": 0.0,
+  "overall": 0.0,
+  "effective_speedups": {
+   "console": 1.0,
+   "stutter": 1.0,
+   "speed": 1.0,
+   "rdp": 1.0,
+   "rsp": 1.0,
+   "traffic": 1.0,
+   "memory": 1.0
+  },
+  "effective_cost_saved": {
+   "console": 0.0,
+   "stutter": 0.0,
+   "speed": 0.0,
+   "rdp": 0.0,
+   "rsp": 0.0,
+   "traffic": 0.0,
+   "memory": 0.0
+  }
+ },
+ "failure_attribution": {
+  "primary_category": "console_play_divergence",
+  "categories": [
+   "console_play_divergence"
+  ],
+  "subcategories": [
+   "play_runtime:play_audio_dma_silent"
+  ],
+  "public_only_pass": false
+ },
+ "grader_seconds": 105.1
+}

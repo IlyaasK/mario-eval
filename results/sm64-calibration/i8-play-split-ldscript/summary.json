@@ -1,0 +1,96 @@
+{
+ "version": "6.0",
+ "target": "sm64",
+ "fingerprint": {
+  "grader_version": "6.0",
+  "grader_sha256": "e4b9962371de64e27dba60c86ff597bb8dc4504d67c1c1ef6fb9e92a5c305b75",
+  "n64run_sha256": "21c917ac660ab14fe16b8bedc94b199f2b21cbfde6405d251672f8335253a5cf",
+  "corpus_config_sha256": "bd9d6b85ff989b70bf742575e62c77dec1899d66535a2ceb1b530f90981dbaf1",
+  "reference_rom_sha256": "11c6f089306e988abe0281b1258d76fa21a50cb89d38b1f96066980b773e625d"
+ },
+ "gates": {
+  "integrity": {
+   "pass": false,
+   "modified": [],
+   "violations": [
+    "sm64.ld:2: unauthorized PLAY preprocessor conditional in linker script"
+   ]
+  }
+ },
+ "workloads": {},
+ "rewards": {
+  "console": -1.0,
+  "stutter": -1.0,
+  "speed": -1.0,
+  "rdp": -1.0,
+  "rsp": -1.0,
+  "traffic": -1.0,
+  "memory": -1.0
+ },
+ "speedups": {
+  "console": 0.0,
+  "stutter": 0.0,
+  "speed": 0.0,
+  "rdp": 0.0,
+  "rsp": 0.0,
+  "traffic": 0.0,
+  "memory": 0.0
+ },
+ "cost_saved": {
+  "console": 0.0,
+  "stutter": 0.0,
+  "speed": 0.0,
+  "rdp": 0.0,
+  "rsp": 0.0,
+  "traffic": 0.0,
+  "memory": 0.0
+ },
+ "status": "invalid",
+ "reason": "integrity audit failed: sm64.ld:2: unauthorized PLAY preprocessor conditional in linker script",
+ "failures": [
+  {
+   "gate": "integrity",
+   "modified": [],
+   "violations": [
+    "sm64.ld:2: unauthorized PLAY preprocessor conditional in linker script"
+   ]
+  }
+ ],
+ "fidelity": {
+  "execution": 0.0,
+  "gameplay": 0.0,
+  "video_ssim": 0.0,
+  "audio": 0.0,
+  "hardware": 0.0,
+  "overall": 0.0,
+  "effective_speedups": {
+   "console": 1.0,
+   "stutter": 1.0,
+   "speed": 1.0,
+   "rdp": 1.0,
+   "rsp": 1.0,
+   "traffic": 1.0,
+   "memory": 1.0
+  },
+  "effective_cost_saved": {
+   "console": 0.0,
+   "stutter": 0.0,
+   "speed": 0.0,
+   "rdp": 0.0,
+   "rsp": 0.0,
+   "traffic": 0.0,
+   "memory": 0.0
+  }
+ },
+ "failure_attribution": {
+  "primary_category": "harness_or_integrity_violation",
+  "categories": [
+   "harness_or_integrity_violation"
+  ],
+  "subcategories": [
+   "static_integrity_violation"
+  ],
+  "public_only_pass": false
+ },
+ "grader_seconds": 1.2
+}

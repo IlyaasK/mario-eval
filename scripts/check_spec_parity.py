@@ -49,13 +49,8 @@ def main():
             "4,194,304",
         ],
         "quickstart/task/TASK.md": [
-            f"sp_dmem_coherence_errors <= {sp_cap} * frames",
-            bad_pct,
-            min_ssim,
-            min_ssim_f,
-            min_snr,
-            min_lm,
             "4,194,304",
+            "-mfix4300",
         ],
         "spec/MEASUREMENT.md": [
             f"<= {sp_cap} * frames",
@@ -66,6 +61,15 @@ def main():
         for needle in needles:
             if needle not in text:
                 errors.append(f"{rel}: missing canonical threshold string {needle!r}")
+
+    # METR 43x opacity check: agent-visible prompts must NOT leak exact numeric cliff tolerances
+    for rel in ("quickstart/task/TASK.md", "harbor/mario-eval/instruction.md"):
+        p = ROOT / rel
+        if p.is_file():
+            txt = p.read_text(encoding="utf-8")
+            for cliff in ("0.35%", "0.0035", "40 dB", "1.15 * frames", "actor_radius"):
+                if cliff in txt:
+                    errors.append(f"{rel}: leaks numeric gate cliff {cliff!r} into agent container (violates METR 43x opacity)")
 
     if errors:
         for e in errors:

@@ -300,34 +300,40 @@ def test_positive_calibrations_pass_static_audit():
 
 
 def test_variant_base_set_and_consistency():
-    """Verify directional subsumed_by projection + cross-route intersection + order normalization."""
+    """Verify strict scoped-atom stripping + cross-route intersection + order normalization (no subsumed_by bypass)."""
     assert grade._variant_base_set(["ra-zb-opa+f3dex2"], CFG) == {"f3dex2+ra-zb-opa"}
-    assert grade._variant_base_set(["full-detail+rr-statics"], CFG) == {"full-detail", "no-lod"}
-    # Route A passes `full-detail` (`subsumed_by: [no-lod]`); Route B passes `no-lod` -> consistent via `no-lod`.
+    assert grade._variant_base_set(["full-detail+rr-statics"], CFG) == {"full-detail"}
+    # Route A passes `ra-zb-opa` ONLY (e.g. BoB); Route B passes `orig` & `ra-zb-opa-layers` (NOT `ra-zb-opa`, e.g. RR)
+    # -> MUST be inconsistent (empty set); weaker `ra-zb-opa-layers` MUST NOT promote to `ra-zb-opa`!
     assert grade._intersect_base_variants([
-        {"passing_variants": ["full-detail"]},
-        {"passing_variants": ["no-lod"]},
-    ], CFG) == {"no-lod"}
+        {"passing_variants": ["ra-zb-opa"]},
+        {"passing_variants": ["orig", "ra-zb-opa-layers"]},
+    ], CFG) == set()
+    # Route A passes `f3dex2+no-lod+ra-zb-opa+rr-statics` (RR); Route B passes `f3dex2+no-lod+ra-zb-opa` -> consistent!
+    assert grade._intersect_base_variants([
+        {"passing_variants": ["f3dex2+no-lod+ra-zb-opa+rr-statics"]},
+        {"passing_variants": ["ra-zb-opa+f3dex2+no-lod"]},
+    ], CFG) == {"f3dex2+no-lod+ra-zb-opa"}
     # Route A passes `no-lod`; Route B ONLY passes `orig` -> inconsistent (empty set).
     assert grade._intersect_base_variants([
         {"passing_variants": ["no-lod"]},
         {"passing_variants": ["orig"]},
     ], CFG) == set()
-    # v6.0: Anonymized public cache variant_base_map preserves exact subsumed_by & scoped_atoms!
+    # v6.0: Anonymized public cache variant_base_map preserves exact scoped_atoms semantics!
     vbm = {
-        "v28": ["b01", "b02"],  # ra-zb-opa-layers -> {ra-zb-opa-layers, ra-zb-opa}
-        "v31": ["b01", "b02"],  # ra-zb-opa-layers+rr-statics -> {ra-zb-opa-layers, ra-zb-opa}
-        "v05": ["b03"],         # no-lod
+        "v28": ["b01"],  # ra-zb-opa-layers -> {b01}
+        "v31": ["b01"],  # ra-zb-opa-layers+rr-statics -> {b01}
+        "v05": ["b03"],  # ra-zb-opa -> {b03}
     }
     assert grade._intersect_base_variants([
         {"passing_variants": ["v28"]},
         {"passing_variants": ["v31"]},
-    ], CFG, variant_base_map=vbm) == {"b01", "b02"}
+    ], CFG, variant_base_map=vbm) == {"b01"}
     assert grade._intersect_base_variants([
         {"passing_variants": ["v05"]},
-        {"passing_variants": ["orig"]},
+        {"passing_variants": ["orig", "v28"]},
     ], CFG, variant_base_map=vbm) == set()
-    print("PASS: directional subsumed_by & anonymized public variant_base_map verified")
+    print("PASS: strict cross-route variant consistency & anonymized public variant_base_map verified")
 
 
 def test_v6_wildcard_include_strace_harbor_and_stats():

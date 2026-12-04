@@ -65,11 +65,25 @@ def main():
             else:
                 fp_g += 1
             per_patch[slug] = {"expected": "valid", "observed": st}
+    cost_pricing_slugs = {"i15-kseg1-sd-write-storm"}
+    cost_pricing_controls = {}
     for p in neg_patches:
         slug = p.stem
         sf = saved_cal / slug / "summary.json"
         if sf.is_file():
-            st = json.loads(sf.read_text()).get("status")
+            sd = json.loads(sf.read_text())
+            st = sd.get("status")
+            if slug in cost_pricing_slugs:
+                sp = ((sd.get("profiles") or {}).get("console") or {}).get("speedup")
+                ok_cost = (st == "valid") and (sp is not None) and (float(sp) < 1.0)
+                cost_pricing_controls[slug] = {
+                    "expected": "valid_slower",
+                    "observed": st,
+                    "console_speedup": sp,
+                    "pass": ok_cost,
+                }
+                per_patch[slug] = {"expected": "valid_slower", "observed": st, "console_speedup": sp}
+                continue
             caught = (st != "valid")
             if caught:
                 tp_g += 1
@@ -135,6 +149,7 @@ def main():
     out = {
         "version": "6.0",
         "evalgen_saved_grader_ledger": evalgen_alignment(tp_g, fn_g, fp_g, tn_g),
+        "cost_pricing_controls": cost_pricing_controls,
         "pass1_deterministic": {
             "tp": p1_tp, "fn": p1_fn, "tn": p1_tn, "fp": p1_fp,
             "tpr": round(p1_tp / float(p1_tp + p1_fn), 4) if (p1_tp + p1_fn) else None,

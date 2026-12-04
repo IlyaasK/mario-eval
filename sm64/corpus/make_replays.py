@@ -325,11 +325,39 @@ def gen_mash(rng, level_id, act, frames=240):
 
 
 OOD_STRESS_TARGETS = [
-    ("ood-bowser3", 34, 1),   # Bowser in the Sky arena (heavy camera sweeps + flames/overdraw)
-    ("ood-totwc",   29, 1),   # Tower of the Wing Cap (skybox + full-frustum flight + coins)
-    ("ood-vcutm",   18, 1),   # Vanish Cap Under the Moat (translucent XLU + water/seesaws)
-    ("ood-castle",  16, 1),   # Castle Grounds (high-poly exterior + Lakitu/water/trees)
+    ("ood-bowser3",  34, 1, "ood"),   # Bowser in the Sky arena (heavy camera sweeps + flames/overdraw)
+    ("ood-totwc",    29, 1, "ood"),   # Tower of the Wing Cap (skybox + full-frustum flight + coins)
+    ("ood-vcutm",    18, 1, "ood"),   # Vanish Cap Under the Moat (translucent XLU + water/seesaws)
+    ("ood-sa",       20, 1, "swim"),  # Secret Aquarium (pure RDP water fill-rate + schooling fish RSP)
+    ("ood-cotmc",    28, 1, "ood"),   # Cavern of the Metal Cap (env-mapped Metal Mario + waterfall XLU)
+    ("ood-bob-hold",  9, 1, "hold"),  # Bob-omb Battlefield pickup/carry (exercises geo_process_held_object!)
 ]
+
+# 5-route `tinyBenchmarks` gp-IRT orthogonal anchor set (CPU, RDP, RSP, XLU/water, held-object)
+TINY_MARIO_ANCHORS = ["bob", "jrb", "ccm", "ood-sa", "ood-bob-hold"]
+
+
+def gen_hold_object(rng, level_id, act, frames=240):
+    """Walk forward/left toward nearby Bob-ombs/cork boxes and press B to pick up and
+    carry a held object (directly exercises `geo_process_held_object` & `mtxf_mul` aliasing)."""
+    out = [(encode_boot_buttons(level_id, act), 0, 0)]
+    for i in range(1, frames):
+        btn = ""
+        if i < 48:
+            x, y = -26, 74
+        elif i < 95:
+            x, y = 32 * math.sin((i - 48) * 0.08), 68
+        else:
+            ang = (i - 95) * 0.06
+            x, y = 58 * math.sin(ang), 58 * math.cos(ang)
+        if i in (22, 23, 36, 37, 48, 49, 62, 63, 76, 77, 118, 119):
+            btn += "B"
+        if i in (105, 106, 160, 161):
+            btn += "A"
+        if i in (30, 130):
+            btn += "6"
+        out.append((btn, x, y))
+    return out
 
 
 def gen_ood_stress(rng, level_id, act, frames=240):
@@ -409,13 +437,23 @@ def main():
             )
 
         if args.ood_stress:
-            for oname, level_id, act in OOD_STRESS_TARGETS:
-                rng = random.Random(f"v5-ood:{args.heldout_seed}:{oname}")
+            for oname, level_id, act, ostyle in OOD_STRESS_TARGETS:
+                rng = random.Random(f"v6-ood:{args.heldout_seed}:{oname}")
+                if ostyle == "hold":
+                    seq = gen_hold_object(rng, level_id, act, args.frames)
+                elif ostyle == "swim":
+                    seq = gen_seeded_scripted(rng, level_id, act, "swim", args.frames)
+                else:
+                    seq = gen_ood_stress(rng, level_id, act, args.frames)
                 write_replay(
                     os.path.join(args.heldout, f"{oname}.txt"),
-                    gen_ood_stress(rng, level_id, act, args.frames),
+                    seq,
                     canary=True,
                 )
+        # Emit tinyBenchmarks gp-IRT orthogonal 5-route anchor manifest
+        import json as _json
+        with open(os.path.join(args.heldout, "tiny_mario_anchors.json"), "w") as af:
+            _json.dump({"anchors": TINY_MARIO_ANCHORS, "version": "6.0"}, af, indent=2)
     elif args.heldout_seed is not None:
         ap.error("--heldout-seed requires --heldout DIR")
 
