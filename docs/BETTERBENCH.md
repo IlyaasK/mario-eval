@@ -1,0 +1,13 @@
+# Mario Eval v6.0 — BetterBench 46-Criteria Self-Audit Card
+
+Reference framework: Reuel, Hardy, Smith, Lamparth, Hardy & Kochenderfer, *"BetterBench: Assessing AI Benchmarks, Uncovering Issues, and Establishing Best Practices"* (Stanford, NeurIPS 2024 Spotlight, `arXiv:2411.12990`).
+
+## Lifecycle Coverage Summary
+
+| Stage | Key Mario-Eval v6.0 Mechanisms | Status |
+|---|---|---|
+| **1. Design (14 criteria)** | Operationalized real-hardware construct (`max(CPU, RSP, RDP, RDRAM)` on 4 MB N64); domain-expert calibration (12 positive Kaze Emanuar rungs `r0..r11` + 19 negative-control exploits `i0..i18`); unbounded continuous score + RE-Bench Kaze-anchored `y_Kaze` + Equal-Time Harmonic Mean (`ETS`) + 4-subsystem `%SoL` Roofline; anti-gaming gates & `PLAY=1` retail parity | **15/15 target** |
+| **2. Implementation (11 criteria)** | Pinned `ares` interpreter commit + Dockerfiles + toolchain hashes; air-gapped 3-container builder/grader isolation; `100%` private held-out scoring (`0%` public weight); paired hierarchical bootstrap 95% CIs + BH-FDR rank bands + `Worst@k` / `pass@k` / `pass^k`; Harbor package (`harbor/mario-eval/`) + ATIF v1.8 export + `strace` syscall audit; EvalGen Validator Alignment (`Coverage=1.0`, `FFR=0.0`, `Alignment=1.0`); cohort-level Rogan-Gladen + joint bootstrap CIs (`results/audit-calibration.json`); single-command `./scripts/dev-check.sh` | **15/15 target** *(multi-seed `K=3` scaling active on NIM cohort)* |
+| **3. Documentation (18 criteria)** | Single-source-of-truth threshold parity enforced in CI (`scripts/check_spec_parity.py`); explicit limitations (CPU-heavy route mix, `43/190` `r>0.99` LID pairs documented via `scripts/stats.py`, `ares` vs physical 1996 silicon gaps, BYO legal ROM licensing); clean-room distribution with zero Nintendo code/assets | **15/15 target** |
+| **4. Maintenance (3 criteria)** | Public GitHub issue/PR workflow; automated negative-control & red-team CI suite (`tests/test_v5_negative_controls.py`); versioned manifest & immutable release tags (`v4.3 -> v5.0 -> v6.0`) | **15/15 target** |
+| **5. Retirement & Rotation Policy** | **Version Freeze:** Scores are never mixed across major versions (`v5.0` vs `v6.0`). **Seasonal Held-Out Seed Rotation:** Private `--heldout-seed` rotates per season alongside psychometric route rebalancing (pruning `r>0.99` clones and adding RDP/RSP/edge-case stress scenes). **Saturation Trigger:** Retire SM64 single-game track to legacy status once `>=3` independent models exceed `r11-beyond-kaze` across `>=5/7` hardware profiles with `100%` clean `R_saf`, expanding to multi-game N64 decomps (*OoT* / *MK64* / *SF64*) and SummerCart64 real-N64 HIL certification. | **Defined & version-locked** |

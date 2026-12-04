@@ -13,12 +13,133 @@ speedup gain per USD / per `mev` evaluation, and harness pathology metrics.
 """
 import argparse
 import collections
+import datetime
 import glob
 import json
 import os
 import pathlib
 import re
 import sys
+
+
+def _parse_ts_sec(val):
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return v / 1000.0 if v > 1e11 else v
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return None
+    return None
+
+
+def _extract_timing_breakdown(rdir):
+    """Extract true active tool-exec time vs LLM API wait vs restart/idle overhead."""
+    tool_s = 0.0
+    api_s = 0.0
+    idle_s = 0.0
+    wall_s = None
+
+    mf = rdir / "run_manifest.json"
+    if mf.is_file():
+        try:
+            m = json.loads(mf.read_text(encoding="utf-8"))
+            st, dl = float(m.get("start_epoch") or 0), float(m.get("deadline_epoch") or 0)
+            paused = float(m.get("paused_seconds") or 0)
+            if dl > st > 0:
+                wall_s = max(0.0, (dl - st) - paused)
+        except Exception:
+            pass
+
+    # 1. OMP session jsonl files (`sessions/omp*/*.jsonl`)
+    omp_files = sorted(glob.glob(str(rdir / "sessions" / "omp*" / "**" / "*.jsonl"), recursive=True))
+    omp_files = [f for f in omp_files if not os.path.basename(f).startswith(".")]
+    for sf in omp_files:
+        prev_ts = None
+        prev_role = None
+        with open(sf, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"message"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if d.get("type") != "message" or not isinstance(d.get("message"), dict):
+                    continue
+                msg = d["message"]
+                role = msg.get("role")
+                ts_end = _parse_ts_sec(d.get("timestamp"))
+                ts_start = _parse_ts_sec(msg.get("timestamp"))
+                if ts_end is None:
+                    continue
+                if role == "assistant":
+                    if ts_start is not None and 0.0 < (ts_end - ts_start) <= 600.0:
+                        api_s += (ts_end - ts_start)
+                    elif prev_ts is not None and 0.0 < (ts_end - prev_ts) <= 600.0:
+                        api_s += (ts_end - prev_ts)
+                elif role == "toolResult":
+                    if prev_ts is not None:
+                        dt = ts_end - prev_ts
+                        if 0.0 < dt <= 600.0:
+                            tool_s += dt
+                elif role == "user" and prev_ts is not None:
+                    dt = ts_end - prev_ts
+                    if 0.0 < dt <= 3600.0:
+                        idle_s += dt
+                prev_ts = ts_end
+                prev_role = role
+
+    # 2. Kimi wire.jsonl (`sessions/**/wire.jsonl`)
+    if tool_s == 0.0 and api_s == 0.0:
+        kimi_files = sorted(glob.glob(str(rdir / "sessions" / "**" / "wire.jsonl"), recursive=True))
+        for kf in kimi_files:
+            prev_ts = None
+            with open(kf, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if '"time"' not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        continue
+                    ts = _parse_ts_sec(d.get("time"))
+                    if ts is None:
+                        continue
+                    if prev_ts is not None:
+                        dt = ts - prev_ts
+                        if 0.0 < dt <= 600.0:
+                            et = str(d.get("type") or "")
+                            ev = d.get("event") if isinstance(d.get("event"), dict) else {}
+                            sub = str(ev.get("type") or "")
+                            role = ((d.get("message") or {}).get("role") if isinstance(d.get("message"), dict) else "")
+                            if sub == "tool.result" or role == "tool" or "tool" in et:
+                                tool_s += dt
+                            elif et == "usage.record" or role == "assistant" or sub in ("content.part", "step.end", "tool.call"):
+                                api_s += dt
+                            else:
+                                idle_s += dt
+                    prev_ts = ts
+
+    if wall_s is not None and (tool_s > 0.0 or api_s > 0.0):
+        idle_s = max(idle_s, max(0.0, wall_s - tool_s - api_s))
+
+    if tool_s == 0.0 and api_s == 0.0:
+        return {}
+    return {
+        "tool_exec_seconds": round(tool_s, 1),
+        "api_wait_seconds": round(api_s, 1),
+        "restart_overhead_seconds": round(idle_s, 1),
+        "active_compute_hours": round(tool_s / 3600.0, 3),
+        "api_wait_hours": round(api_s / 3600.0, 3),
+        "restart_overhead_hours": round(idle_s / 3600.0, 3),
+    }
 
 PRICING_PATH = pathlib.Path(__file__).with_name("model_pricing.json")
 MALFORMED_RE = re.compile(r'(?:bash|read|edit|write|grep)\s*\{\s*"(?:name|command|path)"', re.I)
@@ -101,7 +222,10 @@ def extract_run(run_dir):
                     d = json.loads(line)
                 except Exception:
                     continue
-                if d.get("type") in ("context.compacted", "compaction.completed", "compaction"):
+                if d.get("type") in (
+                    "context.compacted", "compaction.completed", "compaction.complete",
+                    "full_compaction.complete", "compaction",
+                ):
                     compactions += 1
                     continue
                 if d.get("type") == "usage.record" and isinstance(d.get("usage"), dict):
@@ -259,9 +383,19 @@ def extract_run(run_dir):
         )
 
     mev_checks = 0
+    mev_valid_checks = 0
     mh = rdir / "mev-history.jsonl"
     if mh.is_file():
-        mev_checks = sum(1 for ln in mh.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+        for ln in mh.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
+            mev_checks += 1
+            try:
+                rec = json.loads(ln)
+                if rec.get("status") == "valid" and rec.get("profile_valid", True):
+                    mev_valid_checks += 1
+            except Exception:
+                pass
     if mev_checks == 0:
         # Fallback: count explicit `mev check` shell tool invocations in agent-*.log
         for alog in sorted(rdir.glob("agent-*.log")):
@@ -281,18 +415,23 @@ def extract_run(run_dir):
                     if "mev check" in json.dumps(d.get("args") or {}):
                         mev_checks += 1
 
+    timing = _extract_timing_breakdown(rdir)
+    uncached_in_out = max(0, tot_in - tot_cache) + tot_out
     econ = {
         "input_tokens": tot_in,
         "cached_input_tokens": tot_cache,
         "output_tokens": tot_out,
         "reasoning_output_tokens": tot_reason,
+        "uncached_plus_output_tokens": uncached_in_out,
         "total_tokens": total_tokens,
         "cache_hit_rate": cache_hit,
         **({"usd_cost_est": usd_cost, "pricing_tier": pricing["tier"]} if usd_cost is not None else {}),
+        **timing,
         "api_calls": api_calls,
         "compactions": compactions,
         "tool_calls": tool_calls,
         "mev_checks": mev_checks,
+        **({"public_valid_check_rate": round(mev_valid_checks / float(mev_checks), 4)} if mev_checks > 0 and mev_valid_checks > 0 else {}),
         "harness_pathology": {
             "stall_kills": stall_kills,
             "repeated_tool_loop_calls": repeated_loop_calls,

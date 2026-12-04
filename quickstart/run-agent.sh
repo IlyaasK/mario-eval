@@ -235,7 +235,7 @@ def file_sha(p):
         return None
 manifest = {
     "benchmark": "mario-eval",
-    "benchmark_version": "5.0",
+    "benchmark_version": "6.0",
     "benchmark_git_commit": git_rev(repo),
     "task_image_id": docker_img_id("mario-eval-task:latest"),
     "builder_image_id": docker_img_id("mario-eval-builder:latest"),
@@ -286,16 +286,13 @@ commit() {
 
 save_artifacts_fast() {
   dc cp task:/task/.mev-history.jsonl "$RUN_DIR/mev-history.jsonl" >/dev/null 2>&1 || true
-  if in_task bash -c 'cd /task/game && git bundle create /tmp/game.bundle.tmp --all && mv -f /tmp/game.bundle.tmp /tmp/game.bundle' >/dev/null 2>&1; then
-    if dc cp task:/tmp/game.bundle "$RUN_DIR/game.bundle.tmp" >/dev/null 2>&1 \
-      && [ -s "$RUN_DIR/game.bundle.tmp" ]; then
-      mv -f "$RUN_DIR/game.bundle.tmp" "$RUN_DIR/game.bundle"
-    else
-      rm -f "$RUN_DIR/game.bundle.tmp"
-      log "WARNING: save_artifacts_fast failed to copy /tmp/game.bundle"
-    fi
+  # Stream git bundle over exec stdout (docker compose cp cannot read tmpfs /tmp mounts!)
+  if in_task bash -c 'cd /task/game && f=$(mktemp /tmp/mev-gb.XXXXXX) && trap "rm -f \"$f\"" EXIT && git bundle create "$f" --all >/dev/null 2>&1 && cat "$f"' > "$RUN_DIR/game.bundle.tmp" 2>/dev/null \
+    && [ -s "$RUN_DIR/game.bundle.tmp" ]; then
+    mv -f "$RUN_DIR/game.bundle.tmp" "$RUN_DIR/game.bundle"
   else
-    log "WARNING: save_artifacts_fast failed to create git bundle inside task"
+    rm -f "$RUN_DIR/game.bundle.tmp"
+    log "WARNING: save_artifacts_fast failed to capture git bundle from task"
   fi
   # Archive native harness session logs (Codex JSONL rollouts with token counts,
   # OMP sessions, Kimi sessions, OpenCode state, Antigravity transcripts).
@@ -1208,17 +1205,26 @@ sleep_interruptible() {
   done
 }
 
-AGENT_PID=""; AGENT_LOG=""; AGENT_STARTED=0; AGENT_START_HEAD=""; N=0; RAPID_FAILS=0; FATAL_FAILS=0; NOOP_STREAK=0; QUOTA_STREAK=0; QUOTA_PAUSES=0; PAUSED_S=0; NEXT_FRESH="${MEV_START_FRESH:-0}"
+tree_fingerprint() {
+  in_task bash -c 'cd /task/game && { git rev-parse HEAD 2>/dev/null; git status --porcelain 2>/dev/null; git diff 2>/dev/null; } | sha256sum | cut -d" " -f1' 2>/dev/null || true
+}
+
+AGENT_PID=""; AGENT_LOG=""; AGENT_STARTED=0; AGENT_START_HEAD=""; AGENT_START_FP=""; N=0; RAPID_FAILS=0; FATAL_FAILS=0; NOOP_STREAK=0; LOOP_STREAK=0; LAST_EXIT_NUDGE=""; QUOTA_STREAK=0; QUOTA_PAUSES=0; PAUSED_S=0; NEXT_FRESH="${MEV_START_FRESH:-0}"
 start_agent() {
   N=$((N + 1)); AGENT_LOG="$RUN_DIR/agent-$(printf %03d $N).log"; AGENT_STARTED=$(now)
   AGENT_START_HEAD="$(in_task git -C /task/game rev-parse HEAD 2>/dev/null || true)"
+  AGENT_START_FP="$(tree_fingerprint)"
   local fresh="$NEXT_FRESH"; NEXT_FRESH=0
+  local nudge="$LAST_EXIT_NUDGE"; LAST_EXIT_NUDGE=""
   local prompt="$PROMPT"
   if [ "$N" -gt 1 ]; then
     if [ "$fresh" = "1" ]; then
       prompt="$(in_task cat /task/TASK.md)"$'\n\n'"$(continue_prompt)"
     else
       prompt="$(continue_prompt)"
+    fi
+    if [ -n "$nudge" ]; then
+      prompt="${prompt}"$'\n\n'"${nudge}"
     fi
   fi
   log "starting agent invocation $N (remaining $(format_remaining), paused_total=${PAUSED_S}s, fresh=$fresh)"
@@ -1398,10 +1404,44 @@ PY
       break
     fi
 
-    if [ "$rem_s" -gt 900 ] && [ "$cur_head" = "$AGENT_START_HEAD" ] && [ "${cur_dirty:-0}" -eq 0 ]; then
+    cur_fp="$(tree_fingerprint)"
+    if [ "$exit_rc" -eq 42 ] || [ "$exit_rc" -eq 43 ]; then
+      # Loop breaker (rc=42) or malformed tool-call breaker (rc=43): NEVER burn 300s
+      # rapid-API-failure backoff! Track dirty-or-clean tree fingerprint so stuck
+      # dirty trees immediately reset into a fresh session after 2 strikes.
+      if [ -n "$cur_fp" ] && [ "$cur_fp" = "$AGENT_START_FP" ]; then
+        LOOP_STREAK=$((LOOP_STREAK + 1))
+      else
+        LOOP_STREAK=1
+      fi
+      if [ "$exit_rc" -eq 42 ]; then
+        LAST_EXIT_NUDGE="[HARNESS NOTICE] Your previous session was interrupted by the loop breaker for repeating the same tool call. Do NOT repeat that command. Run \`git status\` / \`git diff --stat\` or \`mev check --fast\`, revert any broken uncommitted experiment if needed, and switch to a different optimization angle."
+      else
+        LAST_EXIT_NUDGE="[HARNESS NOTICE] Your previous session emitted malformed raw tool-call text instead of invoking tools cleanly. Use valid tool calls and check \`git status\` before continuing."
+      fi
+      if [ "$LOOP_STREAK" -ge 2 ]; then
+        log "breaker exit (rc=$exit_rc) repeated $LOOP_STREAK times without tree progress; starting fresh session"
+        NEXT_FRESH=1
+        LOOP_STREAK=0
+      fi
+      RAPID_FAILS=0
+      FATAL_FAILS=0
+      NOOP_STREAK=0
+      rem_s=$(( DEADLINE - $(now) ))
+      if [ "$rem_s" -gt 0 ]; then
+        sleep $(( rem_s < 3 ? rem_s : 3 ))
+      fi
+      [ "$(now)" -lt "$DEADLINE" ] && start_agent
+      continue
+    fi
+    LOOP_STREAK=0
+
+    # Track no-progress exits whether working tree is clean OR dirty (v6.0 fix for
+    # Inkling 2 Small's dirty-Makefile NOOP_STREAK blind spot).
+    if [ "$rem_s" -gt 900 ] && [ -n "$cur_fp" ] && [ "$cur_fp" = "$AGENT_START_FP" ]; then
       NOOP_STREAK=$((NOOP_STREAK + 1))
       if [ "$NOOP_STREAK" -ge 3 ]; then
-        log "agent exited with clean tree and no new commit ($NOOP_STREAK consecutive times); next invocation will start a fresh session"
+        log "agent exited without changing working tree ($NOOP_STREAK consecutive times, dirty=${cur_dirty:-0}); next invocation will start a fresh session"
         NEXT_FRESH=1
         NOOP_STREAK=0
         if [ "$rem_s" -gt 0 ]; then

@@ -864,10 +864,8 @@ def check(args):
             shutil.copyfile(summary_path, os.environ["MEV_SUMMARY_OUT_PATH"])
         except OSError:
             pass
-    if as_json and s is not None:
-        print(json.dumps(s, indent=2))
-        sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
 
+    dup_rom_sha = None
     if s is not None:
         try:
             if os.environ.get("MEV_NO_GIT") == "1":
@@ -881,11 +879,24 @@ def check(args):
                 head = subprocess.run(["git", "-C", str(GAME), "rev-parse", "--short", "HEAD"],
                                       capture_output=True, text=True).stdout.strip() if not is_subset else ""
             if not is_subset:
+                hist_path = pathlib.Path(os.environ.get("MEV_HISTORY_PATH") or "/task/.mev-history.jsonl")
+                cur_sha = (s.get("rom_sha256") or "")[:12]
+                if cur_sha and hist_path.is_file():
+                    try:
+                        for prev_ln in reversed(hist_path.read_text(encoding="utf-8", errors="replace").splitlines()[-5:]):
+                            if not prev_ln.strip():
+                                continue
+                            prev_rec = json.loads(prev_ln)
+                            if prev_rec.get("rom_sha256") == cur_sha:
+                                dup_rom_sha = cur_sha
+                            break
+                    except Exception:
+                        pass
                 rec = {
                     "ts": round(time.time(), 2),
                     "git_head": head,
                     "git_dirty": git_dirty,
-                    "rom_sha256": (s.get("rom_sha256") or "")[:12],
+                    "rom_sha256": cur_sha,
                     "fast": bool(args.fast),
                     "status": s.get("status"),
                     "profile_valid": check_ok,
@@ -897,13 +908,35 @@ def check(args):
                     **({"fidelity": s["fidelity"]} if s.get("fidelity") else {}),
                     **({"failure_attribution": s["failure_attribution"]} if s.get("failure_attribution") else {}),
                 }
-                hist_path = pathlib.Path(os.environ.get("MEV_HISTORY_PATH") or "/task/.mev-history.jsonl")
                 with open(hist_path, "a") as hf:
                     hf.write(json.dumps(rec) + "\n")
+        except Exception:
+            pass
 
+    if as_json and s is not None:
+        print(json.dumps(s, indent=2))
+        sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
+
+    if s is not None:
+        try:
+            if os.environ.get("MEV_NO_GIT") == "1":
+                git_dirty = os.environ.get("MEV_GIT_DIRTY") == "1"
+            else:
+                git_dirty = bool(subprocess.run(
+                    ["git", "-C", str(GAME), "status", "--porcelain"],
+                    capture_output=True, text=True,
+                ).stdout.strip())
             pinfo = s.get("profiles", {}).get(primary)
             fid = s.get("fidelity") or {}
             print("[PUBLIC 6 COURSES ONLY — 0% HOST WEIGHT; held-out routes are graded privately on the host]")
+            if dup_rom_sha:
+                print(f"  NOTE: built ROM SHA-256 ({dup_rom_sha}) is bit-identical to your previous check — edit produced no binary change (check Makefile flags / stale .o files).")
+            blog_warn = out / "build.log"
+            if blog_warn.is_file():
+                uopt_warns = [ln.strip() for ln in blog_warn.read_text(errors="replace").splitlines()
+                              if "uopt: Warning: unrecognized option" in ln or "unrecognized command-line option" in ln]
+                if uopt_warns:
+                    print(f"  NOTE: compiler ignored {len(uopt_warns)} unrecognized flag(s), e.g.: {uopt_warns[0][:140]}")
             if s.get("status") == "valid" and isinstance(pinfo, dict):
                 if pinfo.get("valid"):
                     vo2 = pinfo.get("vs_o2_speedup")

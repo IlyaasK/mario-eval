@@ -24,6 +24,7 @@ if [ ! -f grader/_fast_video.so ] || [ grader/fast_video.cpp -nt grader/_fast_vi
 fi
 
 python3 tests/test_v5_negative_controls.py
+python3 harbor/validate_harbor.py
 if [ "$DO_SITE" -eq 1 ]; then
   TMP_SITE=$(mktemp -d)
   trap 'rm -rf "$TMP_SITE"' EXIT

@@ -1372,12 +1372,13 @@ static bool text_file_needs_python_audit(const std::string& full_path) {
 
     // Check case-sensitive anchors first (super fast memmem / string::find)
     static const char* const kNeedles[] = {
-        "PLAY", "@mev", "\"@", "'@", "mev_", "MEV_", "sMev", "ISV_", "SM64_MEV_H",
+        "PLAY", "@mev", "\"@", "'@", "mev_", "MEV_", "mev", "sMev", "ISV_", "SM64_MEV_H",
         "bzero", "gMarioState", "gLakituState", "gObjectLists", "gCurrLevelNum",
         "gCurrAreaIndex", "gGlobalTimer", "gAudioRandom", "gControllers",
         "gControllerPads", "gControllerBits",
         "-include", "-imacros", "-Xpreprocessor", "--wrap", "--defsym",
         "-mno-fix4300", "-mfix4300", "BUILD_DIR", "MAKECMDGOALS", "DEFINES",
+        "filter-out", "subst", "patsubst", "-x ", "environ", "getenv",
         "thread1_idle",
     };
     for (const char* k : kNeedles) {

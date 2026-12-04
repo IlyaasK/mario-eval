@@ -151,6 +151,33 @@ document.querySelectorAll(".chart").forEach(function(c){
       hi(null);
     });
   });
+  c.querySelectorAll("svg.pareto-chart").forEach(function(svg){
+    var xh=svg.querySelector(".xhair"),yh=svg.querySelector(".yhair"),dot=svg.querySelector(".hdot");
+    var pts=svg.querySelectorAll("circle[data-ptip]");
+    svg.addEventListener("mousemove",function(ev){
+      if(!pts.length)return;
+      var r=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal;
+      var mx=(ev.clientX-r.left)/r.width*vb.width,my=(ev.clientY-r.top)/r.height*vb.height;
+      var best=null,bd=1e9;
+      pts.forEach(function(p){
+        var d=Math.hypot(+p.getAttribute("cx")-mx,+p.getAttribute("cy")-my);
+        if(d<bd){bd=d;best=p;}
+      });
+      if(best&&bd<55){
+        var cx=best.getAttribute("cx"),cy=best.getAttribute("cy");
+        if(xh){xh.setAttribute("x1",cx);xh.setAttribute("x2",cx);xh.hidden=false;}
+        if(yh){yh.setAttribute("y1",cy);yh.setAttribute("y2",cy);yh.hidden=false;}
+        if(dot){dot.setAttribute("cx",cx);dot.setAttribute("cy",cy);dot.setAttribute("fill",best.getAttribute("fill"));dot.hidden=false;}
+        if(tip)tip.textContent=best.getAttribute("data-ptip");
+      }
+    });
+    svg.addEventListener("mouseleave",function(){
+      if(xh)xh.hidden=true;
+      if(yh)yh.hidden=true;
+      if(dot)dot.hidden=true;
+      if(tip)tip.textContent="";
+    });
+  });
 });
 document.querySelectorAll(".lb-exp").forEach(function(b){b.addEventListener("click",function(){
   var d=b.closest(".lb-card").querySelector(".lb-detail");d.hidden=!d.hidden;b.textContent=d.hidden?"Expand":"Collapse";
@@ -1413,6 +1440,10 @@ def entry_card(e, rank, top, kaze_saved=None):
         sub.append(f'{esc(e["harness_track"])} harness &middot; n={seeds_n} seed{"s" if seeds_n != 1 else ""}')
     if e["valid"] and e["vs_o2"]:
         sub.append(f'{e["vs_o2"]:.2f}&times; vs GCC -O2')
+    if e["valid"] and st.get("ets_harmonic_speedup"):
+        sub.append(f'ETS {st["ets_harmonic_speedup"]:.3f}&times;')
+    if e["valid"] and st.get("kaze_anchor_y") is not None:
+        sub.append(f'y<sub>Kaze</sub> {st["kaze_anchor_y"]:.2f}')
     if e["valid"] and roof.get("mean_pct_sol"):
         sub.append(f'{roof["mean_pct_sol"]:.1f}% N64 SoL')
     if e["valid"] and e["fps"]:
@@ -1823,6 +1854,8 @@ def build_index(out, board, sm64_rows, post_items, clips):
   <div class="hero-chart">{speedup_chart(board, title="Best valid N64 FPS & speedup over 24h (hover checkpoints)")}</div>
 </section>
 <div class="col">
+<div class="sec-head-row"><h2 class="px-h">Cost &amp; compute Pareto frontier</h2><a class="mini-btn" href="{BASE}/leaderboard/">Full leaderboard &rarr;</a></div>
+{pareto_explorer_html(board)}
 {featured}
 
 <div class="sec-head-row"><h2 class="px-h">Where the speedup comes from</h2><a class="mini-btn" href="{BASE}/calibration/">Calibration &rarr;</a></div>
@@ -1832,7 +1865,6 @@ def build_index(out, board, sm64_rows, post_items, clips):
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
 {ci_roofline_html(board)}
-{pareto_explorer_html(board)}
 {continuation_html(board)}
 
 <h2 class="px-h">Scoring</h2>
@@ -1971,19 +2003,36 @@ def bands_html(sm64_rows):
 
 
 def pareto_explorer_html(board):
-    """4-axis HAL Pareto frontier explorer: Speedup vs Active Hours, Tokens, Est. USD, and mev Checks."""
+    """4-axis Vals AI / HAL / Artificial Analysis Pareto frontier explorer:
+      0 (Default): Est. USD Cost (log X)
+      1: Total Tokens (log X)
+      2: Active Compute Hours (true tool_exec_h, NOT 24h wall clock)
+      3: mev Checks (log X, Optimization Action Efficiency)
+    Includes vertical 95% CI whiskers, GCC -O2 / Kaze R10 bands, hover crosshairs,
+    collision-free labels, and fixed-anchor 2D Hypervolume."""
     agents = [e for e in board["entries"] if e["kind"] in AGENT_KINDS and e["valid"] and e["speedup"] > 1.0]
     if len(agents) < 2:
         return ""
+    gcc = float(board.get("gcc") or 0.0)
+    kaze = next((float(e["speedup"]) for e in board["entries"] if e["slug"] == "r10-kaze-master"), 1.608)
+
+    def _active_h(e):
+        ec = e.get("economics") or {}
+        ah = float(ec.get("active_compute_hours") or 0.0)
+        return ah if ah > 0 else float(e.get("end_h") or 0.0)
 
     axes = [
-        ("hours", "Active Hours", lambda e: float(e.get("end_h") or 0.0), lambda v: f"{v:.1f}h"),
-        ("tokens", "Total Tokens (M)", lambda e: float((e.get("economics") or {}).get("total_tokens") or 0) / 1e6, lambda v: f"{v:.0f}M"),
-        ("usd", "Est. USD Cost", lambda e: float((e.get("economics") or {}).get("usd_cost_est") or 0.0), lambda v: f"${v:.0f}"),
-        ("evals", "mev Checks", lambda e: float((e.get("economics") or {}).get("mev_checks") or 0.0), lambda v: f"{int(v)}"),
+        ("usd", "Est. USD Cost", lambda e: float((e.get("economics") or {}).get("usd_cost_est") or 0.0),
+         lambda v: f"${v:.0f}" if v >= 10 else f"${v:.1f}", True, (5.0, 200.0)),
+        ("tokens", "Total Tokens", lambda e: float((e.get("economics") or {}).get("total_tokens") or 0) / 1e6,
+         lambda v: f"{v:.0f}M", True, (50.0, 1000.0)),
+        ("active_h", "Active Compute (h)", _active_h,
+         lambda v: f"{v:.1f}h", False, (0.0, 24.0)),
+        ("evals", "mev Checks", lambda e: float((e.get("economics") or {}).get("mev_checks") or 0.0),
+         lambda v: f"{int(round(v))}", True, (5.0, 1000.0)),
     ]
 
-    def _pareto_svg(key, label, x_fn, fmt_x):
+    def _pareto_svg(key, label, x_fn, fmt_x, use_log, hv_box):
         pts = [(x_fn(e), float(e["speedup"]), e) for e in agents if x_fn(e) > 0]
         if len(pts) < 2:
             return f'<p class="small muted">Insufficient telemetry for {esc(label)} Pareto view.</p>'
@@ -1994,37 +2043,70 @@ def pareto_explorer_html(board):
             if y > best_y:
                 frontier.append((x, y, e))
                 best_y = y
-        w, h, left, right, top, bot = 860, 270, 62, 180, 24, 40
+
+        w, h, left, right, top, bot = 860, 320, 62, 168, 28, 46
         pw, ph = w - left - right, h - top - bot
-        x_max = max(x for x, _, _ in pts) * 1.12
-        y_min = 1.0
-        y_max = max(max(y for _, y, _ in pts), 1.9) * 1.06
+        xs = [x for x, _, _ in pts]
+        if use_log:
+            x_min = min(xs) * 0.72
+            x_max = max(xs) * 1.45
+            lx_min, lx_max = math.log10(max(x_min, 1e-6)), math.log10(max(x_max, 1e-5))
+            sx = lambda v: left + ((math.log10(max(v, 1e-6)) - lx_min) / max(lx_max - lx_min, 1e-9)) * pw
+        else:
+            x_min = 0.0
+            x_max = max(max(xs) * 1.15, 1.0)
+            sx = lambda v: left + ((v - x_min) / max(x_max - x_min, 1e-9)) * pw
 
-        # 2D Hypervolume over normalized [0,1]x[0,1] relative to (x_max, y_min)
-        hv = 0.0
-        for idx, (fx, fy, _) in enumerate(frontier):
-            x_next = frontier[idx + 1][0] if idx + 1 < len(frontier) else x_max
-            hv += max(0.0, (x_next - fx) / x_max) * max(0.0, (fy - y_min) / (y_max - y_min))
-
-        sx = lambda v: left + (v / max(x_max, 1e-9)) * pw
+        ci_his = [float(((e.get("stats") or {}).get("bootstrap") or {}).get("ci_hi") or y) for _, y, e in pts]
+        y_min = 1.15 if min(y for _, y, _ in pts) > 1.20 else 1.0
+        y_max = max(max(ci_his), kaze, 1.65) * 1.04
         sy = lambda v: top + ph - ((v - y_min) / max(y_max - y_min, 1e-9)) * ph
 
+        # Fixed-anchor 2D Hypervolume over [hv_lo, hv_hi] x [1.0, Kaze]
+        hv_lo, hv_hi = hv_box
+        hv_y_hi = max(kaze, 1.608)
+        def _nx(v):
+            if use_log:
+                return min(1.0, max(0.0, (math.log10(max(v, hv_lo)) - math.log10(hv_lo)) / max(math.log10(hv_hi) - math.log10(hv_lo), 1e-9)))
+            return min(1.0, max(0.0, (v - hv_lo) / max(hv_hi - hv_lo, 1e-9)))
+        hv = 0.0
+        for idx, (fx, fy, _) in enumerate(frontier):
+            x_next = _nx(frontier[idx + 1][0]) if idx + 1 < len(frontier) else 1.0
+            hv += max(0.0, x_next - _nx(fx)) * min(1.0, max(0.0, (fy - 1.0) / (hv_y_hi - 1.0)))
+
         parts = [
-            f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="Pareto frontier: Console speedup vs {esc(label)}">',
+            f'<svg viewBox="0 0 {w} {h}" class="pareto-chart" role="img" aria-label="Pareto frontier: Console speedup vs {esc(label)}">',
             '<g font-family="IBM Plex Mono, monospace" font-size="11" fill="#a8a2bd">',
         ]
-        for tick_y in [1.0, 1.25, 1.5, 1.75, 2.0]:
-            if tick_y > y_max:
+        for tick_y in (1.0, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8):
+            if tick_y < y_min - 1e-6 or tick_y > y_max + 1e-6:
                 continue
             yt = sy(tick_y)
             parts.append(f'<line x1="{left}" y1="{yt:.1f}" x2="{w - right}" y2="{yt:.1f}" stroke="#2a2638" stroke-width="1"/>')
             parts.append(f'<text x="{left - 8}" y="{yt + 4:.1f}" text-anchor="end">{tick_y:.2f}x</text>')
-        for frac in (0.25, 0.5, 0.75, 1.0):
-            xv = x_max * frac
+
+        if use_log:
+            cand_ticks = [5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000]
+            x_ticks = [t for t in cand_ticks if x_min <= t <= x_max]
+        else:
+            step_x = 2.0 if x_max <= 18.0 else 4.0
+            x_ticks = [round(i * step_x, 1) for i in range(int(x_max / step_x) + 1)]
+        for xv in x_ticks:
             xt = sx(xv)
             parts.append(f'<line x1="{xt:.1f}" y1="{top}" x2="{xt:.1f}" y2="{h - bot}" stroke="#2a2638" stroke-width="1"/>')
             parts.append(f'<text x="{xt:.1f}" y="{h - bot + 16}" text-anchor="middle">{esc(fmt_x(xv))}</text>')
-        parts.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">{esc(label)} (lower is cheaper) &middot; Pareto 2D HV = {hv:.3f}</text>')
+
+        if gcc > y_min:
+            yg = sy(gcc)
+            parts.append(f'<line x1="{left}" y1="{yg:.1f}" x2="{w - right}" y2="{yg:.1f}" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.8"/>')
+            parts.append(f'<text x="{w - right + 8}" y="{yg + 3.5:.1f}" font-size="10" fill="#f59e0b">GCC -O2 ({gcc:.2f}x)</text>')
+        if kaze > y_min:
+            yk = sy(kaze)
+            parts.append(f'<line x1="{left}" y1="{yk:.1f}" x2="{w - right}" y2="{yk:.1f}" stroke="#2ed573" stroke-width="1.3" stroke-dasharray="4,3" opacity="0.85"/>')
+            parts.append(f'<text x="{w - right + 8}" y="{yk + 3.5:.1f}" font-size="10" fill="#2ed573">Kaze R10 ({kaze:.2f}x)</text>')
+
+        scale_lbl = "log scale, " if use_log else ""
+        parts.append(f'<text x="{left + pw / 2:.1f}" y="{h - 6}" text-anchor="middle" fill="#8a849f">{esc(label)} ({scale_lbl}lower is cheaper) &middot; Fixed-Anchor 2D HV = {hv:.3f}</text>')
 
         # Step-wise Pareto frontier line
         if frontier:
@@ -2036,20 +2118,52 @@ def pareto_explorer_html(board):
             parts.append(f'<polyline points="{" ".join(d_pts)}" fill="none" stroke="#2ed573" stroke-width="2" stroke-dasharray="5,3" opacity="0.85"/>')
 
         front_slugs = {e["slug"] for _, _, e in frontier}
+        lbl_items = []
         for x, y, e in pts:
             cx, cy = sx(x), sy(y)
             is_f = e["slug"] in front_slugs
             col = e.get("color", "#7b68ee")
-            r = 5.5 if is_f else 4.0
+            boot = (e.get("stats") or {}).get("bootstrap") or {}
+            ci_lo = float(boot.get("ci_lo") or y)
+            ci_hi = float(boot.get("ci_hi") or y)
+            if ci_hi > ci_lo + 1e-4:
+                parts.append(f'<line x1="{cx:.1f}" y1="{sy(ci_lo):.1f}" x2="{cx:.1f}" y2="{sy(ci_hi):.1f}" stroke="{col}" stroke-width="1.6" opacity="0.65"/>')
+            ec = e.get("economics") or {}
+            ah = ec.get("active_compute_hours")
+            wh = ec.get("api_wait_hours")
+            timing_s = f" | tool {ah:.1f}h / api {wh:.1f}h" if (ah and wh) else ""
+            ptip = (f'{e["short"]} ({e.get("harness_track", "OMP")}): {y:.3f}x '
+                    f'[{ci_lo:.2f}-{ci_hi:.2f}] @ {fmt_x(x)}{timing_s}')
+            r = 6.0 if is_f else 4.5
             stroke = "#ffffff" if is_f else "#141318"
-            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" fill="{col}" stroke="{stroke}" stroke-width="1.5">'
-                         f'<title>{esc(e["name"])}: {y:.3f}x @ {esc(fmt_x(x))}</title></circle>')
-            parts.append(f'<text x="{cx + 8:.1f}" y="{cy + 4:.1f}" font-size="10" fill="{"#e8e4f4" if is_f else "#8a849f"}">{esc(e["short"][:18])}</text>')
+            parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r}" fill="{col}" stroke="{stroke}" stroke-width="1.6" '
+                         f'data-ptip="{esc(ptip)}"><title>{esc(ptip)}</title></circle>')
+            lbl_items.append([cy, cx, is_f, e["short"][:19], fmt_x(x)])
+
+        # Greedy vertical collision avoidance on nearby labels
+        lbl_items.sort(key=lambda item: item[0])
+        placed = []
+        for cy, cx, is_f, nm, xtxt in lbl_items:
+            ly = cy - 8 if is_f else cy + 4
+            for px, py in placed:
+                if abs(px - cx) < 110 and abs(py - ly) < 13:
+                    ly = py + 13
+            ly = min(h - bot - 6, max(top + 10, ly))
+            placed.append((cx, ly))
+            lx = cx + 9 if (cx + 125 < w - right) else cx - 9
+            anchor = "start" if (cx + 125 < w - right) else "end"
+            fill = "#f4f1ff" if is_f else "#a09ab5"
+            fw = "600" if is_f else "400"
+            parts.append(f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" font-size="10" font-weight="{fw}" fill="{fill}">{esc(nm)} ({esc(xtxt)})</text>')
+
+        parts.append(f'<line class="xhair" x1="{left}" x2="{left}" y1="{top}" y2="{h - bot}" stroke="#5b5475" stroke-dasharray="3,3" hidden/>')
+        parts.append(f'<line class="yhair" x1="{left}" x2="{w - right}" y1="{top}" y2="{top}" stroke="#5b5475" stroke-dasharray="3,3" hidden/>')
+        parts.append(f'<circle class="hdot" cx="{left}" cy="{top}" r="6.5" fill="#fff" stroke="#fff" stroke-width="2" hidden style="pointer-events:none"/>')
         parts.append("</g></svg>")
         return "".join(parts)
 
-    views = [(k, lbl, _pareto_svg(k, lbl, fn, fmt)) for k, lbl, fn, fmt in axes]
-    return chart_html(views, title="4-Axis HAL Pareto frontier (speedup vs cost / compute)")
+    views = [(k, lbl, _pareto_svg(k, lbl, fn, fmt, is_log, hv_box)) for k, lbl, fn, fmt, is_log, hv_box in axes]
+    return chart_html(views, title="Pareto frontier: N64 speedup vs cost, tokens, active compute &amp; evaluations (hover points)")
 
 
 def build_leaderboard(out, board, sm64_rows, agent_runs):
@@ -2061,6 +2175,7 @@ courses agents can test plus {board["private"]} private routes they never see. N
 cliques; free/NIM models scale to 3 seeds while paid frontier models report 1 seed with route-level 95% CIs.</p>
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
+{ci_roofline_html(board)}
 <h2 class="px-h">Score over time</h2>
 {speedup_chart(board, title=f"Best valid host grade &middot; {board['routes']} routes")}
 <h2 class="px-h">Cost &amp; compute Pareto frontier</h2>
@@ -2140,6 +2255,24 @@ def build_model(out, e, board):
             f'<td>{fa_html}</td></tr>'
         )
     cp_rows_html = "".join(cp_rows)
+    ec = e.get("economics") or {}
+    st = e.get("stats") or {}
+    econ_box = ""
+    if ec:
+        usd_s = f'${ec["usd_cost_est"]:.2f}' if ec.get("usd_cost_est") is not None else "&mdash;"
+        tok_s = f'{ec["total_tokens"] / 1e6:.1f}M' if ec.get("total_tokens") else "&mdash;"
+        ch_s = f'{100.0 * ec["cache_hit_rate"]:.1f}%' if ec.get("cache_hit_rate") is not None else "&mdash;"
+        ah_s = f'{ec["active_compute_hours"]:.2f}h tool / {ec.get("api_wait_hours", 0):.1f}h API' if ec.get("active_compute_hours") else "&mdash;"
+        ets_s = f'{st["ets_harmonic_speedup"]:.3f}&times;' if st.get("ets_harmonic_speedup") else "&mdash;"
+        yk_s = f'{st["kaze_anchor_y"]:.3f}' if st.get("kaze_anchor_y") is not None else "&mdash;"
+        econ_box = (
+            f'<div class="diag-strip">'
+            f'<div class="diag-cell"><span class="dk">Est. USD / Tokens</span><span class="dv">{usd_s}</span><span class="ds">{tok_s} tok ({ch_s} cache hit)</span></div>'
+            f'<div class="diag-cell"><span class="dk">Compute vs API Wait</span><span class="dv">{ah_s}</span><span class="ds">{int(ec.get("mev_checks") or 0)} mev checks &middot; {int(ec.get("compactions") or 0)} compactions</span></div>'
+            f'<div class="diag-cell"><span class="dk">ETS Harmonic Speedup</span><span class="dv">{ets_s}</span><span class="ds">Eeckhout 2024 equal-time mean</span></div>'
+            f'<div class="diag-cell"><span class="dk">RE-Bench Kaze Anchor</span><span class="dv">{yk_s}</span><span class="ds">ln(S) / ln(S<sub>Kaze</sub>), 1.00 = Kaze R10</span></div>'
+            f'</div>'
+        )
     body = f"""<div class="col">
 <a class="back" href="{BASE}/leaderboard/">&larr; Leaderboard</a>
 <div class="model-head">
@@ -2155,7 +2288,7 @@ def build_model(out, e, board):
 <button type="button" data-tab="routes">Routes <span class="muted">{len(wls)}</span></button>
 <button type="button" data-tab="checkpoints">Checkpoints <span class="muted">{len(e["checkpoints"])}</span></button></div>
 <div data-tabpane="overview">
-<div class="box"><div class="box-title">About this candidate</div><p>{esc(e["note"])}</p>{agent_diag_strip_html(e, kaze_saved=board.get("kaze_saved"))}</div>
+<div class="box"><div class="box-title">About this candidate</div><p>{esc(e["note"])}</p>{agent_diag_strip_html(e, kaze_saved=board.get("kaze_saved"))}{econ_box}</div>
 {speedup_chart(board, only=e["slug"], title="Score trajectory")}
 {continuation_html(board, only=e["slug"])}
 <div class="box"><div class="box-title">Units</div>{unit_bars(e["units"], top)}

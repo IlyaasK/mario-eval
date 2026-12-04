@@ -880,6 +880,11 @@ def audit_submission_integrity(src, cfg):
                             inc_toks = m_inc.group(1).split("#", 1)[0].split()
                             for tok in inc_toks:
                                 if "$" in tok or "*" in tok:
+                                    # Allow only standard dep/build wildcard includes (`$(DEP_FILES)`, `*.d`, `*.mk`),
+                                    # blocking `include $(wildcard foo.txt)` smuggling.
+                                    if re.search(r"\$\(\s*(?:DEP_FILES|D_FILES|BUILD_DIR[^)]*\.d)\b", tok) or tok.endswith((".d", ".mk", ".d)", ".mk)")):
+                                        continue
+                                    errors.append(f"{rel}:{lineno}: disallowed dynamic/wildcard Make include '{tok}'")
                                     continue
                                 if not (tok in ("Makefile.split", ".make_options") or tok.endswith((".mk", ".d"))):
                                     errors.append(f"{rel}:{lineno}: disallowed Make include of non-.mk/.d file '{tok}'")
@@ -1132,13 +1137,33 @@ def verify_elf_harness(elf, cfg, src_root=None):
                     if "-mfix4300" not in toks or "-mno-fix4300" in toks:
                         return "ELF harness check failed: GCC build missing required -mfix4300 VR4300 erratum flag in CFLAGS"
             # P0-F: Verify canonical mev.c preprocessing does not define macros overriding
-            # harness/observation symbols via included headers.
+            # harness/observation symbols via included headers (using active GRUCODE define!).
             mev_c_path = pathlib.Path(src_root) / "src/game/mev.c"
             if mev_c_path.is_file():
+                active_ucode_defs = ["-DF3D_OLD=1"]
+                try:
+                    with tempfile.TemporaryDirectory(prefix="mev-gru-") as td_g:
+                        td_gp = pathlib.Path(td_g)
+                        rg = subprocess.run(
+                            ["make", "-s", *make_flags, "print-GRUCODE"],
+                            cwd=src_root, env=_build_env(td_gp, td_gp),
+                            capture_output=True, text=True, timeout=10,
+                        )
+                        mg = re.search(r"^GRUCODE\s+is\s+.*\[(.*)\]", rg.stdout + "\n" + rg.stderr, re.MULTILINE)
+                        if mg:
+                            gu = mg.group(1).strip().lower()
+                            if "f3dex2e" in gu:
+                                active_ucode_defs = ["-DF3DEX_GBI_2=1", "-DF3DEX_GBI_2E=1"]
+                            elif "f3dex2" in gu:
+                                active_ucode_defs = ["-DF3DEX_GBI_2=1"]
+                            elif "f3dex" in gu:
+                                active_ucode_defs = ["-DF3DEX_GBI=1"]
+                except Exception:
+                    pass
                 cpp_cmd = [
                     "mips64-elf-cpp", "-E", "-dM",
                     "-I", "include", "-I", "src", "-I", ".",
-                    "-DVERSION_US=1", "-DF3D_OLD=1", "-DTARGET_N64=1",
+                    "-DVERSION_US=1", *active_ucode_defs, "-DTARGET_N64=1",
                 ]
                 if (pathlib.Path(src_root) / "build/us/include").is_dir():
                     cpp_cmd += ["-I", "build/us/include"]
@@ -3150,8 +3175,21 @@ def _ensure_lazy_variant(cache, dst_dir, w, variant_id, base_run, cfg, max_field
             fcntl.flock(lf, fcntl.LOCK_UN)
 
 
-def _variant_base_set(pv_list, cfg):
-    """Project passing variant names onto global base atoms with directional subsumed_by."""
+def _variant_base_set(pv_list, cfg, variant_base_map=None):
+    """Project passing variant names onto global base atoms with directional subsumed_by.
+    When `variant_base_map` is present (anonymized public caches exported by export_public),
+    use its exact precomputed anonymous base-set projection so subsumed_by & scoped_atoms
+    work identically on v01..v35 without leaking variant names."""
+    if isinstance(variant_base_map, dict) and variant_base_map:
+        out = set()
+        for name_v in pv_list:
+            if name_v == "orig":
+                out.add("orig")
+            elif name_v in variant_base_map:
+                out.update(variant_base_map[name_v])
+            else:
+                out.add(name_v)
+        return out
     scoped_atoms = {v["id"] for v in cfg.get("accepted_visual_variants", []) if v.get("workloads")}
     subsumed_by = {v["id"]: set(v.get("subsumed_by") or []) for v in cfg.get("accepted_visual_variants", [])}
     bases = set()
@@ -3173,7 +3211,7 @@ def _variant_base_set(pv_list, cfg):
     return expanded
 
 
-def _intersect_base_variants(vid_results, cfg):
+def _intersect_base_variants(vid_results, cfg, variant_base_map=None):
     """Compute cross-route intersection of passing base variants (empty set if inconsistent)."""
     per_route_sets = []
     for vres in vid_results:
@@ -3183,8 +3221,25 @@ def _intersect_base_variants(vid_results, cfg):
             pvs = [mv] if mv else []
         if not pvs:
             return set()
-        per_route_sets.append(_variant_base_set(pvs, cfg))
+        per_route_sets.append(_variant_base_set(pvs, cfg, variant_base_map=variant_base_map))
     return set.intersection(*per_route_sets) if per_route_sets else set()
+
+
+def audit_strace_log(log_path):
+    """Audit host `strace -f -e trace=execve,connect` output for disallowed network
+    egress or LD_PRELOAD/wrapper tampering during untrusted submission builds."""
+    p = pathlib.Path(log_path)
+    if not p.is_file():
+        return {"pass": True, "violations": []}
+    violations = []
+    for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "connect(" in ln and ("AF_INET" in ln or "AF_INET6" in ln):
+            violations.append(f"network_connect: {ln[:160]}")
+        elif "execve(" in ln and ("LD_PRELOAD=" in ln or "/curl\"" in ln or "/wget\"" in ln or "/nc\"" in ln):
+            violations.append(f"suspicious_execve: {ln[:160]}")
+        if len(violations) >= 10:
+            break
+    return {"pass": not violations, "violations": violations}
 
 
 def precompute(args):
@@ -3719,12 +3774,28 @@ def export_public(args):
             elif not item.name.startswith(".lock."):
                 shutil.copy2(item, dst_run / item.name)
 
+    # Preserve exact directional subsumed_by & scoped_atoms semantics under v01..v35
+    # anonymization without leaking any literal variant names into public/index.json.
+    base_anon = {"orig": "orig"}
+    next_base_idx = 1
+    variant_base_map = {}
+    for orig_k, anon_id in sorted(combo_anon.items()):
+        proj = _variant_base_set([orig_k], cfg)
+        mapped = []
+        for b in sorted(proj):
+            if b not in base_anon:
+                base_anon[b] = f"b{next_base_idx:02d}"
+                next_base_idx += 1
+            mapped.append(base_anon[b])
+        variant_base_map[anon_id] = sorted(set(mapped))
+
     out_index = {
         "rom_sha256": index["rom_sha256"],
         "contract": index.get("contract", cfg.get("contract", "sm64")),
         "protected": index["protected"],
         "workloads": pub_workloads,
         "variants": [stored_anon[v] for v in stored_sorted],
+        "variant_base_map": variant_base_map,
     }
     if "o2_reference" in index:
         keep_keys = {pcfg["metric"] for pcfg in cfg.get("profiles", {}).values()}
@@ -4698,6 +4769,7 @@ def grade(args):
 
         # Priority hints: rank variants that pass ALL complete (e.g. public) routes,
         # putting C++ best-SSIM matched_variant hits FIRST, then trying ONE hint per round.
+        vbase_map = index.get("variant_base_map")
         complete_pass = [video[w["id"]] for w in completed if not missing_by_id[w["id"]] and video[w["id"]]["pass"]]
         hints = []
         if complete_pass:
@@ -4709,7 +4781,7 @@ def grade(args):
                     atoms = frozenset(a for a in mv.split("+") if a and a not in scoped_atoms)
                     if atoms:
                         best_counts[atoms] = best_counts.get(atoms, 0) + 1
-            c_common = _intersect_base_variants(complete_pass, cfg)
+            c_common = _intersect_base_variants(complete_pass, cfg, variant_base_map=vbase_map)
             hints = sorted(
                 (v for v in (c_common - {"orig"})),
                 key=lambda s: (-best_counts.get(frozenset(s.split("+")), 0), -s.count("+"), len(s), s),
@@ -4768,7 +4840,7 @@ def grade(args):
         # Stage B2: Cross-route consistency backfill (only if all passed individually and common is empty)
         enforce_cc = bool(cfg.get("video", {}).get("enforce_cross_route_variant_consistency"))
         while enforce_cc and video and all(v["pass"] for v in video.values()):
-            if _intersect_base_variants(list(video.values()), cfg):
+            if _intersect_base_variants(list(video.values()), cfg, variant_base_map=vbase_map):
                 break
             possible_sets = []
             for w in completed:
@@ -4777,7 +4849,7 @@ def grade(args):
                     [video[wid_k]["matched_variant"]] if video[wid_k].get("matched_variant") else []
                 ))
                 unchecked_combos = {k for k, sv in full_vmap_by_id[wid_k].items() if sv in missing_by_id[wid_k]}
-                possible_sets.append(_variant_base_set(checked_pv | unchecked_combos, cfg))
+                possible_sets.append(_variant_base_set(checked_pv | unchecked_combos, cfg, variant_base_map=vbase_map))
             possible_common = set.intersection(*possible_sets) if possible_sets else set()
             if not possible_common:
                 break
@@ -4790,6 +4862,7 @@ def grade(args):
                             [video[w["id"]]["matched_variant"]] if video[w["id"]].get("matched_variant") else []
                         ),
                         cfg,
+                        variant_base_map=vbase_map,
                     )
                 ]
                 if not need_wids:
@@ -4798,7 +4871,7 @@ def grade(args):
                 probe_svs = sorted(
                     {
                         sv for combo, sv in full_vmap_by_id[wid_probe].items()
-                        if sv in missing_by_id[wid_probe] and cand_v in _variant_base_set([combo], cfg)
+                        if sv in missing_by_id[wid_probe] and cand_v in _variant_base_set([combo], cfg, variant_base_map=vbase_map)
                     },
                     key=lambda s: (s.count("+"), len(s)),
                 )
@@ -4806,13 +4879,13 @@ def grade(args):
                     continue
                 _materialize_and_recheck({wid_probe: [probe_svs[0]]})
                 progressed = True
-                if cand_v in _variant_base_set(video[wid_probe].get("passing_variants") or (), cfg):
+                if cand_v in _variant_base_set(video[wid_probe].get("passing_variants") or (), cfg, variant_base_map=vbase_map):
                     rest_batch = {}
                     for wid_k in need_wids[1:]:
                         r_svs = sorted(
                             {
                                 sv for combo, sv in full_vmap_by_id[wid_k].items()
-                                if sv in missing_by_id[wid_k] and cand_v in _variant_base_set([combo], cfg)
+                                if sv in missing_by_id[wid_k] and cand_v in _variant_base_set([combo], cfg, variant_base_map=vbase_map)
                             },
                             key=lambda s: (s.count("+"), len(s)),
                         )
@@ -4841,7 +4914,7 @@ def grade(args):
             "workloads": table,
         }
         if name == "video" and gate_entry["pass"] and cfg.get("video", {}).get("enforce_cross_route_variant_consistency"):
-            common = _intersect_base_variants(list(table.values()), cfg)
+            common = _intersect_base_variants(list(table.values()), cfg, variant_base_map=index.get("variant_base_map"))
             gate_entry["consistent_variants"] = sorted(common)
             if not common:
                 gate_entry["pass"] = False

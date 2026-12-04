@@ -21,10 +21,15 @@ if not cmd:
 
 LOOP_WINDOW = int(os.environ.get("MEV_OMP_LOOP_WINDOW", "10"))
 LOOP_REPEAT_MAX = int(os.environ.get("MEV_OMP_LOOP_REPEAT_MAX", "5"))
+POLL_REPEAT_MAX = int(os.environ.get("MEV_OMP_POLL_REPEAT_MAX", "16"))
 MALFORMED_MAX = int(os.environ.get("MEV_OMP_MALFORMED_MAX", "4"))
 IDLE_TIMEOUT_S = int(os.environ.get("MEV_OMP_IDLE_TIMEOUT_S", "180"))
 
 MALFORMED_RE = re.compile(r'(?:bash|read|edit|write|grep)\s*\{\s*"(?:name|command|path)"', re.I)
+READONLY_POLL_RE = re.compile(
+    r'^\s*(?:(?:sleep\s+\d+\s*&&\s*)?(?:cat|tail|head|ls|stat|ps|pgrep|wc|grep)\s+[^\n;|&]*(?:/tmp/|status|progress|\.log|\.json|\.out)|ps\s+aux|jobs\b)',
+    re.I,
+)
 
 proc = subprocess.Popen(
     cmd,
@@ -54,7 +59,7 @@ def _on_sig(signum, _frame):
 signal.signal(signal.SIGTERM, _on_sig)
 signal.signal(signal.SIGINT, _on_sig)
 
-recent_calls = collections.deque(maxlen=LOOP_WINDOW)
+recent_calls = collections.deque(maxlen=max(LOOP_WINDOW, POLL_REPEAT_MAX))
 malformed_streak = 0
 forced_rc = None
 
@@ -83,18 +88,26 @@ try:
                 t = obj.get("type")
                 if t == "tool_execution_start":
                     tname = str(obj.get("toolName") or "")
-                    targs = json.dumps(obj.get("args") or {}, sort_keys=True)
+                    args_obj = obj.get("args") or {}
+                    targs = json.dumps(args_obj, sort_keys=True)
                     sig = f"{tname}:{targs[:400]}"
                     recent_calls.append(sig)
                     malformed_streak = 0
-                    counts = collections.Counter(recent_calls)
-                    top_cnt = counts.most_common(1)[0][1] if counts else 0
-                    # Also catch 2-step alternating loops (A,B,A,B,A,B,A,B)
+                    # Exempt harmless background output polling (e.g. `cat /tmp/sweep.json`)
+                    # from premature 5-repeat kills; allow up to POLL_REPEAT_MAX before tripping.
+                    cmd_str = str(args_obj.get("command") or "") if isinstance(args_obj, dict) else ""
+                    is_poll = tname.lower() in ("bash", "shell") and bool(READONLY_POLL_RE.search(cmd_str))
+                    win = list(recent_calls)[-POLL_REPEAT_MAX:] if is_poll else list(recent_calls)[-LOOP_WINDOW:]
+                    counts = collections.Counter(win)
+                    top_sig, top_cnt = counts.most_common(1)[0] if counts else ("", 0)
+                    limit = POLL_REPEAT_MAX if is_poll else LOOP_REPEAT_MAX
+                    # Also catch 2-step alternating loops (A,B,A,B,A,B,A,B) on non-polling commands
                     alt_loop = (
-                        len(recent_calls) >= 8
+                        not is_poll
+                        and len(recent_calls) >= 8
                         and len(set(list(recent_calls)[-8:])) <= 2
                     )
-                    if top_cnt >= LOOP_REPEAT_MAX or alt_loop:
+                    if top_cnt >= limit or alt_loop:
                         sys.stderr.write(
                             f"[omp-wrapper] loop breaker triggered: repeated/alternating tool call ({sig[:120]})\n"
                         )

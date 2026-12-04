@@ -77,6 +77,103 @@ def weighted_geomean_from_routes(route_map):
     return float(np.exp(np.mean(np.log(np.maximum(vals, 1e-12)))))
 
 
+def weighted_ets_harmonic_from_routes(route_map):
+    """Equal-Time Harmonic Mean Speedup (Eeckhout IEEE CAL 2024 / AlgoTune / GSO):
+    ETS = 1 / sum(w_r * (T_cand / T_base)) = 1 / sum(w_r / S_r).
+    Physically exact reciprocal of weighted normalized frame time (`cost_saved = 1 - 1/ETS`)."""
+    scripted = [1.0 / max(v, 1e-12) for k, v in route_map.items() if _route_section_weight(k) == "heldout_scripted"]
+    mash = [1.0 / max(v, 1e-12) for k, v in route_map.items() if _route_section_weight(k) == "heldout_mash"]
+    if scripted and mash:
+        ratio = 0.75 * float(np.mean(scripted)) + 0.25 * float(np.mean(mash))
+        return 1.0 / max(ratio, 1e-12)
+    vals = [1.0 / max(v, 1e-12) for v in route_map.values()]
+    return (1.0 / max(float(np.mean(vals)), 1e-12)) if vals else 1.0
+
+
+def compute_equal_work_total_speedup(summary):
+    """Equal-Work Total-Time Speedup (EWS = sum(w_r * T_base) / sum(w_r * T_cand))."""
+    wls = summary.get("workloads") or {}
+    has_heldout = any(wid not in PUBLIC_COURSES for wid in wls)
+    scr_b, scr_c, msh_b, msh_c = [], [], [], []
+    for wid, w in wls.items():
+        if has_heldout and wid in PUBLIC_COURSES:
+            continue
+        c_ms = float((w.get("metrics") or {}).get("est_console_ms") or 0.0)
+        rat = float((w.get("ratios") or {}).get("est_console_ms") or 0.0)
+        if c_ms <= 0 or rat <= 0:
+            continue
+        b_ms = c_ms / rat
+        if _route_section_weight(wid) == "heldout_mash":
+            msh_b.append(b_ms)
+            msh_c.append(c_ms)
+        else:
+            scr_b.append(b_ms)
+            scr_c.append(c_ms)
+    if scr_b and msh_b:
+        num = 0.75 * float(np.mean(scr_b)) + 0.25 * float(np.mean(msh_b))
+        den = 0.75 * float(np.mean(scr_c)) + 0.25 * float(np.mean(msh_c))
+        return round(num / max(den, 1e-12), 4)
+    all_b = scr_b + msh_b
+    all_c = scr_c + msh_c
+    return round(sum(all_b) / max(sum(all_c), 1e-12), 4) if all_b else 1.0
+
+
+def compute_kaze_anchor(speedup, kaze_speedup=1.6075):
+    """RE-Bench style unbounded log-anchored human-expert score:
+    y_Kaze = ln(S) / ln(S_Kaze), where 0.0 = 1996 retail, 1.0 = Kaze R10, >1.0 = superhuman."""
+    if speedup <= 0 or kaze_speedup <= 1.0:
+        return 0.0
+    return round(math.log(speedup) / math.log(kaze_speedup), 4)
+
+
+def compute_worst_at_k(seed_speedups, k_list=(1, 2, 3)):
+    """OpenAI HealthBench minimum-variance U-statistic Worst@k across N independent seeds."""
+    import itertools
+    n = len(seed_speedups)
+    if n == 0:
+        return {}
+    out = {}
+    for k in k_list:
+        if k > n:
+            continue
+        combos = list(itertools.combinations(seed_speedups, k))
+        out[f"worst@{k}"] = round(float(np.mean([min(c) for c in combos])), 4)
+    return out
+
+
+def analyze_route_psychometrics(model_route_maps):
+    """Cronbach's alpha & Local Item Dependence (r > 0.99 pair count) across held-out routes."""
+    if len(model_route_maps) < 3:
+        return {}
+    names = sorted(model_route_maps.keys())
+    shared = sorted(set.intersection(*(set(model_route_maps[m].keys()) for m in names)))
+    if len(shared) < 2:
+        return {}
+    mat = np.array([[model_route_maps[m][r] for r in shared] for m in names], dtype=np.float64)
+    k = mat.shape[1]
+    item_vars = mat.var(axis=0, ddof=1)
+    tot_var = mat.sum(axis=1).var(ddof=1)
+    alpha = (k / (k - 1.0)) * (1.0 - float(item_vars.sum()) / max(float(tot_var), 1e-12))
+    corr = np.corrcoef(mat, rowvar=False)
+    n_pairs = k * (k - 1) // 2
+    high_98 = high_99 = 0
+    for i in range(k):
+        for j in range(i + 1, k):
+            c = corr[i, j]
+            if np.isfinite(c):
+                if c > 0.98:
+                    high_98 += 1
+                if c > 0.99:
+                    high_99 += 1
+    return {
+        "n_routes": k,
+        "cronbach_alpha": round(float(alpha), 4),
+        "pairs_total": n_pairs,
+        "pairs_r_gt_098": high_98,
+        "pairs_r_gt_099": high_99,
+    }
+
+
 def bootstrap_model_ci(seed_route_maps, n_boot=10000, rng_seed=20260501):
     """Hierarchical bootstrap over seeds (if K>1) and routes within sections."""
     if not seed_route_maps:
@@ -319,6 +416,16 @@ def analyze_leaderboard(agents_dir=None, profile="console", n_boot=5000):
     adir = pathlib.Path(agents_dir or (ROOT / "results" / "agents"))
     model_maps = {}
     per_run = {}
+    kaze_sp = 1.6075
+    kaze_path = ROOT / "results" / "sm64-trial-calibration" / "r10-kaze-master" / "summary.json"
+    if kaze_path.is_file():
+        try:
+            ks = json.loads(kaze_path.read_text(encoding="utf-8"))
+            ksp = float(((ks.get("profiles") or {}).get(profile) or {}).get("speedup") or 0.0)
+            if ksp > 1.0:
+                kaze_sp = ksp
+        except Exception:
+            pass
     for d in sorted(adir.iterdir()):
         sf = d / "summary.json"
         if not sf.is_file():
@@ -333,12 +440,25 @@ def analyze_leaderboard(agents_dir=None, profile="console", n_boot=5000):
         ci = bootstrap_model_ci([rmap], n_boot=n_boot)
         roof = compute_roofline_sol(s)
         stress = compute_margin_stress(s)
-        per_run[d.name] = {"bootstrap": ci, "roofline": roof, "margin_stress": stress}
+        gm_sp = weighted_geomean_from_routes(rmap)
+        ets_sp = weighted_ets_harmonic_from_routes(rmap)
+        ews_sp = compute_equal_work_total_speedup(s) if profile == "console" else round(ets_sp, 4)
+        per_run[d.name] = {
+            "bootstrap": ci,
+            "roofline": roof,
+            "margin_stress": stress,
+            "ets_harmonic_speedup": round(ets_sp, 4),
+            "ets_cost_saved": round(1.0 - 1.0 / max(ets_sp, 1e-12), 4),
+            "equal_work_speedup": ews_sp,
+            "kaze_anchor_y": compute_kaze_anchor(gm_sp, kaze_sp),
+            "worst_at_k": compute_worst_at_k([gm_sp], k_list=(1,)),
+        }
     ranks, pairs = paired_bootstrap_cliques(model_maps, n_boot=n_boot)
     for nm, rinfo in ranks.items():
         if nm in per_run:
             per_run[nm]["rank_band"] = rinfo
-    return {"profile": profile, "runs": per_run, "pairwise_bh_fdr": pairs}
+    psych = analyze_route_psychometrics(model_maps)
+    return {"profile": profile, "runs": per_run, "pairwise_bh_fdr": pairs, "route_psychometrics": psych}
 
 
 def main():
