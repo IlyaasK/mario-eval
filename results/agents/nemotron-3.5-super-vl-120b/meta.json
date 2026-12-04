@@ -1,12 +1,12 @@
 {
-  "title": "Nemotron 3.5 Super VL 120B (max)",
+  "title": "Nemotron 3.5 Super VL 120B (high)",
   "model": "Nemotron 3.5 Super VL 120B",
   "kind": "agent",
   "provider": "NVIDIA \u00b7 NIM (120B-A12B)",
   "harness": "omp 19.2.1",
-  "graded": "2026-12-02",
+  "graded": "2026-12-03 (v5.0)",
   "hours": 24,
   "repo_url": "",
-  "commit": "f2f131e",
-  "notes": "Completed 24-hour autonomous v4.3 run on oh-my-pi 19.2.1 (--thinking max, 200K ctx / 160K compaction, edit.mode=replace) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (100% retained at 24h, 0.990x held/pub generalization), reaching 1.276x at 24.0h (21.6% console frame time saved, 0.991x vs GCC -O2) across 43 commits under IDO + F3DEX2 via direct mtxf_mul/mtxf_copy unrolling, linker I-cache layout, and per-file IDO -O3 tuning."
+  "commit": "77eb34b",
+  "notes": "Completed 24-hour autonomous v5.0 run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 10/11 valid 26-route host checkpoints plus clean final peak (0.995x held/pub generalization, 1.0000 SSIM/audio/HW fidelity, 6.8% Kaze 8-gram overlap), reaching 1.296x console speedup (22.8% frame time saved, 1.004x vs GCC -O2, 1.316x CPU, 1.769x RSP; up from 1.276x in v4.3 and beating its 550B sibling by +0.032x) purely under 1996 IDO + F3DEX2 across 12 files (+235 lines in audio heap/playback, behavior_script, math_util, object collision/list processor). 494.2M tokens (96.4% cached), 3.4% edit error rate (down from 41.5% in v4.1)."
 }

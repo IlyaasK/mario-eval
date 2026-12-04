@@ -1,0 +1,12 @@
+{
+  "title": "MiniMax M3.1 Flash (high)",
+  "model": "MiniMax M3.1 Flash",
+  "kind": "agent",
+  "provider": "MiniMax \u00b7 NVIDIA NIM",
+  "harness": "omp 19.2.1",
+  "graded": "2026-12-03 (v5.0)",
+  "hours": 24,
+  "repo_url": "",
+  "commit": "72e0d44",
+  "notes": "Completed 24-hour autonomous v5.0 debut run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 11/12 valid 26-route host checkpoints plus clean final (1.009x held/pub generalization, 1.0000 SSIM/audio/HW fidelity, 7.2% Kaze 8-gram overlap), surging to 1.426x console speedup (29.9% frame time saved, 1.104x vs GCC -O2, 1.472x CPU, 1.790x RSP) across just 7 surgical files (+141 lines: GCC + F3DEX2, math_util, surface_load, rendering_graph_node, shadow). 178.3M tokens (95.6% cached, $13.61 API equiv), 134 mev checks, 1.6% edit error rate."
+}

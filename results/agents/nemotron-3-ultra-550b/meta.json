@@ -1,12 +1,12 @@
 {
-  "title": "Nemotron 3 Ultra 550B (max)",
+  "title": "Nemotron 3 Ultra 550B (high)",
   "model": "Nemotron 3 Ultra 550B",
   "kind": "agent",
-  "provider": "NVIDIA \u00b7 NIM (550B)",
+  "provider": "NVIDIA \u00b7 NIM (550B-A55B)",
   "harness": "omp 19.2.1",
-  "graded": "2026-12-02",
+  "graded": "2026-12-03 (v5.0)",
   "hours": 24,
   "repo_url": "",
-  "commit": "a6843bd",
-  "notes": "Completed 24-hour autonomous v4.3 run on oh-my-pi 19.2.1 (--thinking max, 200K ctx / 160K compaction, edit.mode=replace) via NVIDIA NIM. Peaked at 1.170x (14.5% console frame time saved, 0.908x vs GCC -O2, 0.997x held/pub generalization) at 4.1h under IDO -O2 + F3DEX2 via mtxf_mul/mtxf_to_mtx unrolling and squared-distance behavior checks; later copt/flag edits failed gameplay/video/audio gates (0% final retention)."
+  "commit": "c19830e",
+  "notes": "Completed 24-hour autonomous v5.0 run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 11/12 valid 26-route host checkpoints plus clean final (0.994x held/pub generalization, 1.0000 SSIM/audio/HW fidelity, 5.6% Kaze 8-gram overlap), reaching 1.264x console speedup (20.9% frame time saved, 0.979x vs GCC -O2, 1.282x CPU, 1.769x RSP; up +0.095x from 1.170x in v4.3 after fixing SSE hangs and audio rationalization) under 1996 IDO + F3DEX2 across 15 files (+210 lines in behavior_script, math_util, and object behaviors). 488.4M tokens (97.3% cached), 537 mev checks, 1.6% edit error rate."
 }

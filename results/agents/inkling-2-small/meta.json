@@ -1,0 +1,12 @@
+{
+  "title": "Inkling 2 Small 1M (high)",
+  "model": "Inkling 2 Small",
+  "kind": "agent",
+  "provider": "Thinking Machines \u00b7 NVIDIA NIM (1M ctx)",
+  "harness": "omp 19.2.1",
+  "graded": "2026-12-03 (v5.0)",
+  "hours": 24,
+  "repo_url": "",
+  "commit": "5e138f4",
+  "notes": "Completed 24-hour autonomous v5.0 run on oh-my-pi 19.2.1 (--thinking high, 1M context / 800K compaction, edit.mode=replace) via NVIDIA NIM. Recovered from a mid-run mixed-ABI link error on surface_collision.o to land a clean valid final submission (0.998x held/pub generalization, 1.0000 SSIM/audio/HW fidelity, 3.4% Kaze 8-gram overlap) at 1.260x console speedup (20.6% frame time saved, 0.976x vs GCC -O2, 1.275x CPU, 1.769x RSP) under IDO + F3DEX2 + math_util optimizations. 686.3M tokens (99.1% cached), 1,278 loop-breaker interventions."
+}

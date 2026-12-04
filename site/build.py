@@ -643,7 +643,10 @@ KIND_TAG = {
     "human": ("human ref", "valid"), "compiler": ("compiler", "ref"), "baseline": ("baseline", "ref"),
 }
 REF_COLORS = {"human": "#2ed573", "compiler": "#ffb000", "baseline": "#8a849f"}
-AGENT_COLORS = ["#7b68ee", "#38bdf8", "#ff5a63", "#e85d04", "#d946ef", "#facc15", "#14b8a6", "#a3e635", "#fb923c"]
+AGENT_COLORS = [
+    "#7b68ee", "#38bdf8", "#ff5a63", "#e85d04", "#d946ef", "#facc15",
+    "#14b8a6", "#a3e635", "#fb923c", "#f472b6", "#60a5fa", "#34d399",
+]
 # Per-unit speedups shown as bars: the console bottleneck and the four units it is the max of.
 BAR_UNITS = [("est_console_ms", "Console"), ("cpu_effective_cycles", "CPU"), ("rsp_busy", "RSP"),
              ("rdp_busy", "RDP"), ("rdram_bytes", "RDRAM bus")]

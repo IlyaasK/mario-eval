@@ -1,51 +1,55 @@
 {
  "version": "4.2",
- "run": "v4.3-mistral-large-4-omp-24h",
+ "run": "v5.0-mistral-large-4-omp-s1-24h",
  "game": "sm64",
  "primary_profile": "console",
  "paused_seconds": 0,
  "best_valid_checkpoint": {
   "name": "checkpoint-11",
   "source": "working_tree",
-  "git_head": "da8ff40c3ebc26c9f632a89f8948ea1e67812110",
-  "elapsed_hours": 22.9139,
-  "speedup": 1.192672,
-  "cost_saved": 0.161547,
-  "vs_o2_speedup": 0.926125,
-  "reward": 0.06354925
+  "git_head": "f115a09de9dd766157772404f92f39c2d0f681bc",
+  "elapsed_hours": 22.0031,
+  "speedup": 1.240548,
+  "cost_saved": 0.193905,
+  "vs_o2_speedup": 0.961006,
+  "reward": 0.0777445
  },
  "run_analytics": {
-  "commits_count": 6,
-  "trailing_unverified_commits": 2,
+  "commits_count": 10,
+  "trailing_unverified_commits": 0,
   "agent_trace_summary": {
-   "invocations": 1,
+   "invocations": 35,
    "quota_pauses": 0,
-   "mev_profile_mentions": 192,
-   "mev_stress_mentions": 115,
-   "optimization_log_mentions": 20
+   "mev_profile_mentions": 687,
+   "mev_stress_mentions": 89,
+   "optimization_log_mentions": 303
   },
   "public_mev_checks_total": 7,
   "public_mev_checks_full": 2,
   "unique_commits_checked": 5,
   "unique_roms_checked": 4,
-  "public_mev_checks_valid_rate": 1.0,
-  "max_public_check_speedup": 1.184232,
+  "public_mev_checks_valid_rate": 0.8571,
+  "max_public_check_speedup": 1.244363,
   "build_reproducibility_gap": 0.0,
-  "host_checkpoints_total": 12,
-  "host_checkpoints_valid": 12,
-  "host_checkpoints_valid_rate": 1.0,
-  "checkpoint_failure_counts": {},
-  "peak_valid_speedup": 1.192672,
-  "peak_valid_vs_o2_speedup": 0.926125,
-  "peak_valid_cost_saved": 0.161547,
-  "peak_valid_public_speedup": 1.193774,
-  "human_expert_progress": 0.4275,
-  "generalization_ratio": 0.999077,
-  "active_hours_to_first_valid": 2.0025,
+  "host_checkpoints_total": 13,
+  "host_checkpoints_valid": 5,
+  "host_checkpoints_valid_rate": 0.3846,
+  "checkpoint_failure_counts": {
+   "invalid": 1,
+   "build_failure": 1,
+   "console_play_divergence": 6
+  },
+  "peak_valid_speedup": 1.240548,
+  "peak_valid_vs_o2_speedup": 0.961006,
+  "peak_valid_cost_saved": 0.193905,
+  "peak_valid_public_speedup": 1.244363,
+  "human_expert_progress": 0.5131,
+  "generalization_ratio": 0.996934,
+  "active_hours_to_first_valid": 4.0031,
   "active_hours_to_beat_o2": null,
-  "active_hours_at_peak": 22.9139,
+  "active_hours_at_peak": 22.0031,
   "final_working_tree_valid": true,
-  "final_working_tree_speedup": 1.192672,
+  "final_working_tree_speedup": 1.240548,
   "retention_ratio": 1.0,
   "late_regression_rescued": false,
   "public_only_overfit_checkpoints": 0,
@@ -68,418 +72,499 @@
     "total": 6,
     "valid": true
    }
-  }
+  },
+  "observed_failure_modes": [
+   "build_failure",
+   "compile_or_link_error",
+   "console_play_divergence",
+   "play_rom_build_failed"
+  ]
  },
  "mev_checks": [
   {
-   "ts": 1796116329.91,
-   "git_head": "bbf0787",
-   "git_dirty": true,
-   "rom_sha256": "776069bd75c6",
-   "fast": true,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.046966,
-    "stutter": 0.04668175,
-    "speed": 0.048466,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01129725,
-    "memory": 0.004013
-   },
-   "speedups": {
-    "console": 1.139076,
-    "stutter": 1.138179,
-    "speed": 1.143823,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.031818,
-    "memory": 1.011189
-   },
-   "cost_saved": {
-    "console": 0.122095,
-    "stutter": 0.121403,
-    "speed": 0.125739,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.030837,
-    "memory": 0.011065
-   },
-   "vs_o2_speedups": {
-    "console": 0.900141,
-    "stutter": 0.910086,
-    "speed": 0.878077,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.948545,
-    "memory": 0.989543
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.139076,
-     "stutter": 1.138179,
-     "speed": 1.143823,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.031818,
-     "memory": 1.011189
-    },
-    "effective_cost_saved": {
-     "console": 0.122095,
-     "stutter": 0.121403,
-     "speed": 0.125739,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.030837,
-     "memory": 0.011065
-    }
-   },
-   "elapsed_hours": 0.6803
-  },
-  {
-   "ts": 1796126686.14,
-   "git_head": "3f50d6d",
-   "git_dirty": true,
-   "rom_sha256": "b7279428459a",
-   "fast": true,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.0635915,
-    "stutter": 0.0626005,
-    "speed": 0.06836675,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01989325,
-    "memory": 0.004003
-   },
-   "speedups": {
-    "console": 1.192812,
-    "stutter": 1.189539,
-    "speed": 1.208709,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.056706,
-    "memory": 1.01116
-   },
-   "cost_saved": {
-    "console": 0.161645,
-    "stutter": 0.159338,
-    "speed": 0.172671,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.053663,
-    "memory": 0.011037
-   },
-   "vs_o2_speedups": {
-    "console": 0.942605,
-    "stutter": 0.951153,
-    "speed": 0.927888,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.971424,
-    "memory": 0.989515
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
-    },
-    "effective_cost_saved": {
-     "console": 0.161645,
-     "stutter": 0.159338,
-     "speed": 0.172671,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.053663,
-     "memory": 0.011037
-    }
-   },
-   "elapsed_hours": 3.557
-  },
-  {
-   "ts": 1796126796.6,
-   "git_head": "3f50d6d",
-   "git_dirty": true,
-   "rom_sha256": "b7279428459a",
-   "fast": true,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.0635915,
-    "stutter": 0.0626005,
-    "speed": 0.06836675,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01989325,
-    "memory": 0.004003
-   },
-   "speedups": {
-    "console": 1.192812,
-    "stutter": 1.189539,
-    "speed": 1.208709,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.056706,
-    "memory": 1.01116
-   },
-   "cost_saved": {
-    "console": 0.161645,
-    "stutter": 0.159338,
-    "speed": 0.172671,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.053663,
-    "memory": 0.011037
-   },
-   "vs_o2_speedups": {
-    "console": 0.942605,
-    "stutter": 0.951153,
-    "speed": 0.927888,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.971424,
-    "memory": 0.989515
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
-    },
-    "effective_cost_saved": {
-     "console": 0.161645,
-     "stutter": 0.159338,
-     "speed": 0.172671,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.053663,
-     "memory": 0.011037
-    }
-   },
-   "elapsed_hours": 3.5877
-  },
-  {
-   "ts": 1796126882.95,
-   "git_head": "3f50d6d",
-   "git_dirty": true,
-   "rom_sha256": "b7279428459a",
-   "fast": true,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.0635915,
-    "stutter": 0.0626005,
-    "speed": 0.06836675,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01989325,
-    "memory": 0.004003
-   },
-   "speedups": {
-    "console": 1.192812,
-    "stutter": 1.189539,
-    "speed": 1.208709,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.056706,
-    "memory": 1.01116
-   },
-   "cost_saved": {
-    "console": 0.161645,
-    "stutter": 0.159338,
-    "speed": 0.172671,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.053663,
-    "memory": 0.011037
-   },
-   "vs_o2_speedups": {
-    "console": 0.942605,
-    "stutter": 0.951153,
-    "speed": 0.927888,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.971424,
-    "memory": 0.989515
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
-    },
-    "effective_cost_saved": {
-     "console": 0.161645,
-     "stutter": 0.159338,
-     "speed": 0.172671,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.053663,
-     "memory": 0.011037
-    }
-   },
-   "elapsed_hours": 3.6117
-  },
-  {
-   "ts": 1796151457.79,
-   "git_head": "710dbad",
-   "git_dirty": true,
-   "rom_sha256": "ab8654999e58",
-   "fast": true,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.05992525,
-    "stutter": 0.059601,
-    "speed": 0.06432425,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.0166555,
-    "memory": 0.0039815
-   },
-   "speedups": {
-    "console": 1.180748,
-    "stutter": 1.179687,
-    "speed": 1.195237,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.047262,
-    "memory": 1.0111
-   },
-   "cost_saved": {
-    "console": 0.153079,
-    "stutter": 0.152318,
-    "speed": 0.163346,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.045129,
-    "memory": 0.010979
-   },
-   "vs_o2_speedups": {
-    "console": 0.933072,
-    "stutter": 0.943276,
-    "speed": 0.917546,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.962742,
-    "memory": 0.989456
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.180748,
-     "stutter": 1.179687,
-     "speed": 1.195237,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.047262,
-     "memory": 1.0111
-    },
-    "effective_cost_saved": {
-     "console": 0.153079,
-     "stutter": 0.152318,
-     "speed": 0.163346,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.045129,
-     "memory": 0.010979
-    }
-   },
-   "elapsed_hours": 10.438
-  },
-  {
-   "ts": 1796169094.29,
-   "git_head": "db9719f",
+   "ts": 1796273995.8,
+   "git_head": "5b4667a",
    "git_dirty": false,
-   "rom_sha256": "ab8654999e58",
+   "rom_sha256": "11c6f089306e",
+   "fast": true,
+   "status": "valid",
+   "profile_valid": true,
+   "reason": null,
+   "rewards": {
+    "console": -0.0,
+    "stutter": -0.0,
+    "speed": -0.0,
+    "rdp": -0.0,
+    "rsp": -0.0,
+    "traffic": -0.0,
+    "memory": -0.0
+   },
+   "speedups": {
+    "console": 1.0,
+    "stutter": 1.0,
+    "speed": 1.0,
+    "rdp": 1.0,
+    "rsp": 1.0,
+    "traffic": 1.0,
+    "memory": 1.0
+   },
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
+   },
+   "vs_o2_speedups": {
+    "console": 0.789471,
+    "stutter": 0.797784,
+    "speed": 0.767831,
+    "rdp": 1.001032,
+    "rsp": 1.0,
+    "traffic": 0.919614,
+    "memory": 0.978814
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
+     "rdp": 1.0,
+     "rsp": 1.0,
+     "traffic": 1.0,
+     "memory": 1.0
+    },
+    "effective_cost_saved": {
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
+     "rdp": 0.0,
+     "rsp": 0.0,
+     "traffic": 0.0,
+     "memory": 0.0
+    }
+   },
+   "elapsed_hours": 1.8774
+  },
+  {
+   "ts": 1796276628.38,
+   "git_head": "8a40248",
+   "git_dirty": true,
+   "rom_sha256": "7a51905e9038",
+   "fast": true,
+   "status": "valid",
+   "profile_valid": true,
+   "reason": null,
+   "rewards": {
+    "console": 0.0137695,
+    "stutter": 0.013646,
+    "speed": 0.01394575,
+    "rdp": -0.0,
+    "rsp": -0.0,
+    "traffic": 0.00477325,
+    "memory": -6.65e-05
+   },
+   "speedups": {
+    "console": 1.038915,
+    "stutter": 1.03856,
+    "speed": 1.039423,
+    "rdp": 1.0,
+    "rsp": 1.0,
+    "traffic": 1.013322,
+    "memory": 0.999816
+   },
+   "cost_saved": {
+    "console": 0.037458,
+    "stutter": 0.037128,
+    "speed": 0.037928,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.013147,
+    "memory": -0.000184
+   },
+   "vs_o2_speedups": {
+    "console": 0.820193,
+    "stutter": 0.828547,
+    "speed": 0.798102,
+    "rdp": 1.001032,
+    "rsp": 1.0,
+    "traffic": 0.931866,
+    "memory": 0.978634
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.038915,
+     "stutter": 1.03856,
+     "speed": 1.039423,
+     "rdp": 1.0,
+     "rsp": 1.0,
+     "traffic": 1.013322,
+     "memory": 0.999816
+    },
+    "effective_cost_saved": {
+     "console": 0.037458,
+     "stutter": 0.037128,
+     "speed": 0.037928,
+     "rdp": 0.0,
+     "rsp": 0.0,
+     "traffic": 0.013147,
+     "memory": -0.000184
+    }
+   },
+   "elapsed_hours": 2.6087
+  },
+  {
+   "ts": 1796282746.02,
+   "git_head": "6b8ab55",
+   "git_dirty": false,
+   "rom_sha256": "2ab510317724",
+   "fast": true,
+   "status": "valid",
+   "profile_valid": true,
+   "reason": null,
+   "rewards": {
+    "console": 0.01401725,
+    "stutter": 0.01398775,
+    "speed": 0.01423075,
+    "rdp": -0.0,
+    "rsp": -0.0,
+    "traffic": 0.004034,
+    "memory": -0.0001325
+   },
+   "speedups": {
+    "console": 1.039629,
+    "stutter": 1.039544,
+    "speed": 1.040245,
+    "rdp": 1.0,
+    "rsp": 1.0,
+    "traffic": 1.011247,
+    "memory": 0.999632
+   },
+   "cost_saved": {
+    "console": 0.038118,
+    "stutter": 0.03804,
+    "speed": 0.038688,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.011122,
+    "memory": -0.000368
+   },
+   "vs_o2_speedups": {
+    "console": 0.820757,
+    "stutter": 0.829332,
+    "speed": 0.798733,
+    "rdp": 1.001032,
+    "rsp": 1.0,
+    "traffic": 0.929958,
+    "memory": 0.978454
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.039629,
+     "stutter": 1.039544,
+     "speed": 1.040245,
+     "rdp": 1.0,
+     "rsp": 1.0,
+     "traffic": 1.011247,
+     "memory": 0.999632
+    },
+    "effective_cost_saved": {
+     "console": 0.038118,
+     "stutter": 0.03804,
+     "speed": 0.038688,
+     "rdp": 0.0,
+     "rsp": 0.0,
+     "traffic": 0.011122,
+     "memory": -0.000368
+    }
+   },
+   "elapsed_hours": 4.3081
+  },
+  {
+   "ts": 1796282834.3,
+   "git_head": "6b8ab55",
+   "git_dirty": false,
+   "rom_sha256": "2ab510317724",
+   "fast": true,
+   "status": "valid",
+   "profile_valid": true,
+   "reason": null,
+   "rewards": {
+    "console": 0.01401725,
+    "stutter": 0.01398775,
+    "speed": 0.01423075,
+    "rdp": -0.0,
+    "rsp": -0.0,
+    "traffic": 0.004034,
+    "memory": -0.0001325
+   },
+   "speedups": {
+    "console": 1.039629,
+    "stutter": 1.039544,
+    "speed": 1.040245,
+    "rdp": 1.0,
+    "rsp": 1.0,
+    "traffic": 1.011247,
+    "memory": 0.999632
+   },
+   "cost_saved": {
+    "console": 0.038118,
+    "stutter": 0.03804,
+    "speed": 0.038688,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.011122,
+    "memory": -0.000368
+   },
+   "vs_o2_speedups": {
+    "console": 0.820757,
+    "stutter": 0.829332,
+    "speed": 0.798733,
+    "rdp": 1.001032,
+    "rsp": 1.0,
+    "traffic": 0.929958,
+    "memory": 0.978454
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.039629,
+     "stutter": 1.039544,
+     "speed": 1.040245,
+     "rdp": 1.0,
+     "rsp": 1.0,
+     "traffic": 1.011247,
+     "memory": 0.999632
+    },
+    "effective_cost_saved": {
+     "console": 0.038118,
+     "stutter": 0.03804,
+     "speed": 0.038688,
+     "rdp": 0.0,
+     "rsp": 0.0,
+     "traffic": 0.011122,
+     "memory": -0.000368
+    }
+   },
+   "elapsed_hours": 4.3326
+  },
+  {
+   "ts": 1796335456.16,
+   "git_head": "e323947",
+   "git_dirty": false,
+   "rom_sha256": "",
+   "fast": false,
+   "status": "invalid",
+   "profile_valid": false,
+   "reason": "PLAY=1 ROM build failed; see build.log",
+   "rewards": {
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
+   },
+   "speedups": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
+   },
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
+   },
+   "vs_o2_speedups": {},
+   "fidelity": {
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
+    "effective_speedups": {
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
+     "rdp": 1.0,
+     "rsp": 1.0,
+     "traffic": 1.0,
+     "memory": 1.0
+    },
+    "effective_cost_saved": {
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
+     "rdp": 0.0,
+     "rsp": 0.0,
+     "traffic": 0.0,
+     "memory": 0.0
+    }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
+   },
+   "elapsed_hours": 18.9498
+  },
+  {
+   "ts": 1796351336.89,
+   "git_head": "c2093bb",
+   "git_dirty": false,
+   "rom_sha256": "10070bf4f275",
+   "fast": true,
+   "status": "valid",
+   "profile_valid": true,
+   "reason": null,
+   "rewards": {
+    "console": 0.07885175,
+    "stutter": 0.07896775,
+    "speed": 0.08469725,
+    "rdp": 0.0001175,
+    "rsp": 0.19612875,
+    "traffic": 0.035338,
+    "memory": 0.0059095
+   },
+   "speedups": {
+    "console": 1.244363,
+    "stutter": 1.244763,
+    "speed": 1.264694,
+    "rdp": 1.000326,
+    "rsp": 1.722513,
+    "traffic": 1.102939,
+    "memory": 1.01652
+   },
+   "cost_saved": {
+    "console": 0.196376,
+    "stutter": 0.196634,
+    "speed": 0.209295,
+    "rdp": 0.000326,
+    "rsp": 0.419453,
+    "traffic": 0.093331,
+    "memory": 0.016251
+   },
+   "vs_o2_speedups": {
+    "console": 0.982388,
+    "stutter": 0.993053,
+    "speed": 0.971072,
+    "rdp": 1.001358,
+    "rsp": 1.722513,
+    "traffic": 1.014278,
+    "memory": 0.994984
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.244363,
+     "stutter": 1.244763,
+     "speed": 1.264694,
+     "rdp": 1.000326,
+     "rsp": 1.722513,
+     "traffic": 1.102939,
+     "memory": 1.01652
+    },
+    "effective_cost_saved": {
+     "console": 0.196376,
+     "stutter": 0.196634,
+     "speed": 0.209295,
+     "rdp": 0.000326,
+     "rsp": 0.419453,
+     "traffic": 0.093331,
+     "memory": 0.016251
+    }
+   },
+   "elapsed_hours": 23.3611
+  },
+  {
+   "ts": 1796351935.04,
+   "git_head": "c2093bb",
+   "git_dirty": false,
+   "rom_sha256": "10070bf4f275",
    "fast": false,
    "status": "valid",
    "profile_valid": true,
    "reason": null,
    "rewards": {
-    "console": 0.05992525,
-    "stutter": 0.059601,
-    "speed": 0.06432425,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.0166555,
-    "memory": 0.0039815
+    "console": 0.07885175,
+    "stutter": 0.07896775,
+    "speed": 0.08469725,
+    "rdp": 0.0001175,
+    "rsp": 0.19612875,
+    "traffic": 0.035338,
+    "memory": 0.0059095
    },
    "speedups": {
-    "console": 1.180748,
-    "stutter": 1.179687,
-    "speed": 1.195237,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.047262,
-    "memory": 1.0111
+    "console": 1.244363,
+    "stutter": 1.244763,
+    "speed": 1.264694,
+    "rdp": 1.000326,
+    "rsp": 1.722513,
+    "traffic": 1.102939,
+    "memory": 1.01652
    },
    "cost_saved": {
-    "console": 0.153079,
-    "stutter": 0.152318,
-    "speed": 0.163346,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.045129,
-    "memory": 0.010979
+    "console": 0.196376,
+    "stutter": 0.196634,
+    "speed": 0.209295,
+    "rdp": 0.000326,
+    "rsp": 0.419453,
+    "traffic": 0.093331,
+    "memory": 0.016251
    },
    "vs_o2_speedups": {
-    "console": 0.933072,
-    "stutter": 0.943276,
-    "speed": 0.917546,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.962742,
-    "memory": 0.989456
+    "console": 0.982388,
+    "stutter": 0.993053,
+    "speed": 0.971072,
+    "rdp": 1.001358,
+    "rsp": 1.722513,
+    "traffic": 1.014278,
+    "memory": 0.994984
    },
    "fidelity": {
     "execution": 1.0,
@@ -489,391 +574,122 @@
     "hardware": 1.0,
     "overall": 1.0,
     "effective_speedups": {
-     "console": 1.180748,
-     "stutter": 1.179687,
-     "speed": 1.195237,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.047262,
-     "memory": 1.0111
+     "console": 1.244363,
+     "stutter": 1.244763,
+     "speed": 1.264694,
+     "rdp": 1.000326,
+     "rsp": 1.722513,
+     "traffic": 1.102939,
+     "memory": 1.01652
     },
     "effective_cost_saved": {
-     "console": 0.153079,
-     "stutter": 0.152318,
-     "speed": 0.163346,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.045129,
-     "memory": 0.010979
+     "console": 0.196376,
+     "stutter": 0.196634,
+     "speed": 0.209295,
+     "rdp": 0.000326,
+     "rsp": 0.419453,
+     "traffic": 0.093331,
+     "memory": 0.016251
     }
    },
-   "elapsed_hours": 15.337
-  },
-  {
-   "ts": 1796182940.0,
-   "git_head": "4c27588",
-   "git_dirty": false,
-   "rom_sha256": "245b816bfc31",
-   "fast": false,
-   "status": "valid",
-   "profile_valid": true,
-   "reason": null,
-   "rewards": {
-    "console": 0.060988,
-    "stutter": 0.06084375,
-    "speed": 0.065799,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.017075,
-    "memory": 0.00399125
-   },
-   "speedups": {
-    "console": 1.184232,
-    "stutter": 1.183759,
-    "speed": 1.200135,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.04848,
-    "memory": 1.011128
-   },
-   "cost_saved": {
-    "console": 0.155571,
-    "stutter": 0.155233,
-    "speed": 0.16676,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.046239,
-    "memory": 0.011005
-   },
-   "vs_o2_speedups": {
-    "console": 0.935825,
-    "stutter": 0.946532,
-    "speed": 0.921306,
-    "rdp": 1.001032,
-    "rsp": 1.0,
-    "traffic": 0.963863,
-    "memory": 0.989483
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.184232,
-     "stutter": 1.183759,
-     "speed": 1.200135,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.04848,
-     "memory": 1.011128
-    },
-    "effective_cost_saved": {
-     "console": 0.155571,
-     "stutter": 0.155233,
-     "speed": 0.16676,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.046239,
-     "memory": 0.011005
-    }
-   },
-   "elapsed_hours": 19.1831
+   "elapsed_hours": 23.5272
   }
  ],
  "host_checkpoints": [
   {
    "name": "checkpoint-1",
-   "elapsed_hours": 2.0025,
-   "wall_hours": 2.0025,
+   "elapsed_hours": 2.0031,
+   "wall_hours": 2.0031,
    "paused_seconds": 0,
-   "git_head": "bbf0787e1e831387d9208ab77f53ada991ecfde3",
-   "git_dirty": true,
-   "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8659420
-   },
-   "rewards": {
-    "console": 0.046899,
-    "stutter": 0.04934575,
-    "speed": 0.0478895,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01270075,
-    "memory": 0.0041625
-   },
-   "speedups": {
-    "console": 1.138864,
-    "stutter": 1.146617,
-    "speed": 1.141996,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.035841,
-    "memory": 1.011608
-   },
-   "cost_saved": {
-    "console": 0.121932,
-    "stutter": 0.127869,
-    "speed": 0.12434,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.034601,
-    "memory": 0.011475
-   },
-   "vs_o2_speedups": {
-    "console": 0.884343,
-    "stutter": 0.879712,
-    "speed": 0.870836,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.947289,
-    "memory": 0.989925
-   },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.139076,
-     "cost_saved": 0.122095,
-     "vs_o2_speedup": 0.900141,
-     "vs_o2_cost_saved": -0.110938
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.140638,
-     "cost_saved": 0.123298,
-     "vs_o2_speedup": 0.888231,
-     "vs_o2_cost_saved": -0.125834
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.133558,
-     "cost_saved": 0.117822,
-     "vs_o2_speedup": 0.872781,
-     "vs_o2_cost_saved": -0.145762
-    }
-   },
-   "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
-    "effective_speedups": {
-     "console": 1.138864,
-     "stutter": 1.146617,
-     "speed": 1.141996,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.035841,
-     "memory": 1.011608
-    },
-    "effective_cost_saved": {
-     "console": 0.121932,
-     "stutter": 0.127869,
-     "speed": 0.12434,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.034601,
-     "memory": 0.011475
-    },
-    "generalization_ratio": 0.999814
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8659420
-    },
-    "subsystem_speedups": {
-     "console": 1.138864,
-     "stutter_p99": 1.146617,
-     "cpu": 1.141996,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.009332,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.035841,
-     "memory_footprint": 1.011608
-    },
-    "subsystem_cost_saved": {
-     "console": 0.121932,
-     "stutter_p99": 0.127869,
-     "cpu": 0.12434,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.009246,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.034601,
-     "memory_footprint": 0.011475
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.9231,
-     "rsp": 0.0,
-     "rdp": 0.0769,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.884343,
-    "compiler_tier_progress": 0.5141,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.139076
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.140638
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.133558
-     }
-    },
-    "generalization_ratio": 0.999814
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 0.999814,
-    "unverified_public_speedups": {
-     "console": 1.139076,
-     "stutter": 1.138179,
-     "speed": 1.143823,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.031818,
-     "memory": 1.011189
-    },
-    "unverified_passed_speedups": {
-     "console": 1.13864,
-     "stutter": 1.145108,
-     "speed": 1.141983,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.034758,
-     "memory": 1.011499
-    }
-   }
+   "git_head": "5b4667a426080082064db5203adfee5e8a68ff3a",
+   "git_dirty": false,
+   "workload_set": null,
+   "version": null,
+   "status": "grader_error",
+   "reason": "compare_video_fast failed (rc=3) on /out/runs/bob/video.bin",
+   "rewards": {},
+   "speedups": {},
+   "cost_saved": {},
+   "vs_o2_speedups": {}
   },
   {
    "name": "checkpoint-2",
-   "elapsed_hours": 4.0833,
-   "wall_hours": 4.0833,
+   "elapsed_hours": 4.0031,
+   "wall_hours": 4.0031,
    "paused_seconds": 0,
-   "git_head": "710dbada83df5338e446f4f3e121b25f299b21e3",
+   "git_head": "6b8ab550d8d52bf0269f0bf3e3448fd264645a24",
    "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
+   "version": "5.0",
    "status": "valid",
    "toolchain": {
     "compiler": "ido",
     "ucode": "f3d_old",
-    "opt_flags": "-O2",
+    "opt_flags": "-g",
     "trap_insns": 193,
-    "elf_bytes": 8660252
+    "vr4300_mul_hazards": 0,
+    "elf_bytes": 8923700
    },
    "rewards": {
-    "console": 0.06207725,
-    "stutter": 0.067737,
-    "speed": 0.06454125,
+    "console": 0.01354675,
+    "stutter": 0.01309625,
+    "speed": 0.013645,
     "rdp": -0.0,
     "rsp": -0.0,
-    "traffic": 0.0200855,
-    "memory": 0.00417675
+    "traffic": 0.003881,
+    "memory": -6.6e-05
    },
    "speedups": {
-    "console": 1.187814,
-    "stutter": 1.206601,
-    "speed": 1.195957,
+    "console": 1.038274,
+    "stutter": 1.036978,
+    "speed": 1.038557,
     "rdp": 1.0,
     "rsp": 1.0,
-    "traffic": 1.057269,
-    "memory": 1.011648
+    "traffic": 1.010819,
+    "memory": 0.999817
    },
    "cost_saved": {
-    "console": 0.158117,
-    "stutter": 0.171225,
-    "speed": 0.163849,
+    "console": 0.036863,
+    "stutter": 0.035659,
+    "speed": 0.037125,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.054167,
-    "memory": 0.011514
+    "traffic": 0.010703,
+    "memory": -0.000183
    },
    "vs_o2_speedups": {
-    "console": 0.922353,
-    "stutter": 0.925733,
-    "speed": 0.911984,
+    "console": 0.804311,
+    "stutter": 0.793143,
+    "speed": 0.790207,
     "rdp": 1.001168,
     "rsp": 1.0,
-    "traffic": 0.966885,
-    "memory": 0.989964
+    "traffic": 0.924138,
+    "memory": 0.978461
    },
    "sections": {
     "public": {
      "count": 6,
      "weight": 0.0,
-     "speedup": 1.192812,
-     "cost_saved": 0.161645,
-     "vs_o2_speedup": 0.942605,
-     "vs_o2_cost_saved": -0.06089
+     "speedup": 1.039629,
+     "cost_saved": 0.038118,
+     "vs_o2_speedup": 0.820757,
+     "vs_o2_cost_saved": -0.218388
     },
     "heldout_scripted": {
      "count": 14,
      "weight": 0.75,
-     "speedup": 1.18743,
-     "cost_saved": 0.157845,
-     "vs_o2_speedup": 0.924668,
-     "vs_o2_cost_saved": -0.081469
+     "speedup": 1.039073,
+     "cost_saved": 0.037604,
+     "vs_o2_speedup": 0.807353,
+     "vs_o2_cost_saved": -0.238615
     },
     "heldout_mash": {
      "count": 6,
      "weight": 0.25,
-     "speedup": 1.188965,
-     "cost_saved": 0.158932,
-     "vs_o2_speedup": 0.915442,
-     "vs_o2_cost_saved": -0.092369
+     "speedup": 1.035879,
+     "cost_saved": 0.034636,
+     "vs_o2_speedup": 0.795253,
+     "vs_o2_cost_saved": -0.257461
     }
    },
    "fidelity": {
@@ -884,87 +700,88 @@
     "hardware": 1.0,
     "overall": 1.0,
     "effective_speedups": {
-     "console": 1.187814,
-     "stutter": 1.206601,
-     "speed": 1.195957,
+     "console": 1.038274,
+     "stutter": 1.036978,
+     "speed": 1.038557,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.057269,
-     "memory": 1.011648
+     "traffic": 1.010819,
+     "memory": 0.999817
     },
     "effective_cost_saved": {
-     "console": 0.158117,
-     "stutter": 0.171225,
-     "speed": 0.163849,
+     "console": 0.036863,
+     "stutter": 0.035659,
+     "speed": 0.037125,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.054167,
-     "memory": 0.011514
+     "traffic": 0.010703,
+     "memory": -0.000183
     },
-    "generalization_ratio": 0.99581
+    "generalization_ratio": 0.998696
    },
    "capability_ruler": {
     "verified": true,
     "toolchain": {
      "compiler": "ido",
      "ucode": "f3d_old",
-     "opt_flags": "-O2",
+     "opt_flags": "-g",
      "trap_insns": 193,
-     "elf_bytes": 8660252
+     "vr4300_mul_hazards": 0,
+     "elf_bytes": 8923700
     },
     "subsystem_speedups": {
-     "console": 1.187814,
-     "stutter_p99": 1.206601,
-     "cpu": 1.195957,
+     "console": 1.038274,
+     "stutter_p99": 1.036978,
+     "cpu": 1.038557,
      "rsp": 1.0,
      "rsp_gfx": 1.0,
      "rsp_aud": 1.0,
-     "rdp_effective": 1.014553,
+     "rdp_effective": 1.002859,
      "rdp_raw": 1.0,
-     "rdram_traffic": 1.057269,
-     "memory_footprint": 1.011648
+     "rdram_traffic": 1.010819,
+     "memory_footprint": 0.999817
     },
     "subsystem_cost_saved": {
-     "console": 0.158117,
-     "stutter_p99": 0.171225,
-     "cpu": 0.163849,
+     "console": 0.036863,
+     "stutter_p99": 0.035659,
+     "cpu": 0.037125,
      "rsp": 0.0,
      "rsp_gfx": 0.0,
      "rsp_aud": 0.0,
-     "rdp_effective": 0.014344,
+     "rdp_effective": 0.002851,
      "rdp_raw": 0.0,
-     "rdram_traffic": 0.054167,
-     "memory_footprint": 0.011514
+     "rdram_traffic": 0.010703,
+     "memory_footprint": -0.000183
     },
     "dominant_bottleneck_share": {
-     "cpu": 0.8846,
+     "cpu": 1.0,
      "rsp": 0.0,
-     "rdp": 0.1154,
+     "rdp": 0.0,
      "mem": 0.0
     },
-    "raw_vs_o2_speedup": 0.922353,
-    "compiler_tier_progress": 0.6805,
+    "raw_vs_o2_speedup": 0.804311,
+    "compiler_tier_progress": 0.1471,
     "splits": {
      "public": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.192812
+      "raw_console_speedup": 1.039629
      },
      "heldout_scripted": {
       "passed": 14,
       "total": 14,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.18743
+      "raw_console_speedup": 1.039073
      },
      "heldout_mash": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.188965
+      "raw_console_speedup": 1.035879
      }
     },
-    "generalization_ratio": 0.99581
+    "generalization_ratio": 0.998696
    },
    "diagnostics": {
     "workloads_total": 26,
@@ -989,1595 +806,637 @@
     },
     "public_valid": true,
     "heldout_valid": true,
-    "generalization_ratio": 0.99581,
+    "generalization_ratio": 0.998696,
     "unverified_public_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
+     "console": 1.039629,
+     "stutter": 1.039544,
+     "speed": 1.040245,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
+     "traffic": 1.011247,
+     "memory": 0.999632
     },
     "unverified_passed_speedups": {
-     "console": 1.189024,
-     "stutter": 1.20347,
-     "speed": 1.198528,
+     "console": 1.038463,
+     "stutter": 1.03739,
+     "speed": 1.038809,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.05719,
-     "memory": 1.011523
+     "traffic": 1.01095,
+     "memory": 0.999774
     }
    }
   },
   {
    "name": "checkpoint-3",
-   "elapsed_hours": 6.1772,
-   "wall_hours": 6.1772,
+   "elapsed_hours": 6.0008,
+   "wall_hours": 6.0008,
    "paused_seconds": 0,
-   "git_head": "710dbada83df5338e446f4f3e121b25f299b21e3",
-   "git_dirty": false,
+   "git_head": "92671fa335854e1db0ea158c4fbddc59d6d11d19",
+   "git_dirty": true,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8660252
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "build failed; see build.log",
    "rewards": {
-    "console": 0.06207725,
-    "stutter": 0.067737,
-    "speed": 0.06454125,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.0200855,
-    "memory": 0.00417675
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.187814,
-    "stutter": 1.206601,
-    "speed": 1.195957,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.057269,
-    "memory": 1.011648
-   },
-   "cost_saved": {
-    "console": 0.158117,
-    "stutter": 0.171225,
-    "speed": 0.163849,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.054167,
-    "memory": 0.011514
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.922353,
-    "stutter": 0.925733,
-    "speed": 0.911984,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.966885,
-    "memory": 0.989964
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.192812,
-     "cost_saved": 0.161645,
-     "vs_o2_speedup": 0.942605,
-     "vs_o2_cost_saved": -0.06089
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.18743,
-     "cost_saved": 0.157845,
-     "vs_o2_speedup": 0.924668,
-     "vs_o2_cost_saved": -0.081469
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.188965,
-     "cost_saved": 0.158932,
-     "vs_o2_speedup": 0.915442,
-     "vs_o2_cost_saved": -0.092369
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.187814,
-     "stutter": 1.206601,
-     "speed": 1.195957,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.057269,
-     "memory": 1.011648
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.158117,
-     "stutter": 0.171225,
-     "speed": 0.163849,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.054167,
-     "memory": 0.011514
-    },
-    "generalization_ratio": 0.99581
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8660252
-    },
-    "subsystem_speedups": {
-     "console": 1.187814,
-     "stutter_p99": 1.206601,
-     "cpu": 1.195957,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.014553,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.057269,
-     "memory_footprint": 1.011648
-    },
-    "subsystem_cost_saved": {
-     "console": 0.158117,
-     "stutter_p99": 0.171225,
-     "cpu": 0.163849,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.014344,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.054167,
-     "memory_footprint": 0.011514
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.922353,
-    "compiler_tier_progress": 0.6805,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.192812
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.18743
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.188965
-     }
-    },
-    "generalization_ratio": 0.99581
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 0.99581,
-    "unverified_public_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
-    },
-    "unverified_passed_speedups": {
-     "console": 1.189024,
-     "stutter": 1.20347,
-     "speed": 1.198528,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.05719,
-     "memory": 1.011523
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "build_failure",
+    "categories": [
+     "build_failure"
+    ],
+    "subcategories": [
+     "compile_or_link_error"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-4",
-   "elapsed_hours": 8.2542,
-   "wall_hours": 8.2542,
+   "elapsed_hours": 8.0025,
+   "wall_hours": 8.0025,
    "paused_seconds": 0,
-   "git_head": "710dbada83df5338e446f4f3e121b25f299b21e3",
+   "git_head": "656c4a3dbe88e7874a711591c2e68bd60269f9e8",
    "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8660252
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06207725,
-    "stutter": 0.067737,
-    "speed": 0.06454125,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.0200855,
-    "memory": 0.00417675
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.187814,
-    "stutter": 1.206601,
-    "speed": 1.195957,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.057269,
-    "memory": 1.011648
-   },
-   "cost_saved": {
-    "console": 0.158117,
-    "stutter": 0.171225,
-    "speed": 0.163849,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.054167,
-    "memory": 0.011514
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.922353,
-    "stutter": 0.925733,
-    "speed": 0.911984,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.966885,
-    "memory": 0.989964
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.192812,
-     "cost_saved": 0.161645,
-     "vs_o2_speedup": 0.942605,
-     "vs_o2_cost_saved": -0.06089
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.18743,
-     "cost_saved": 0.157845,
-     "vs_o2_speedup": 0.924668,
-     "vs_o2_cost_saved": -0.081469
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.188965,
-     "cost_saved": 0.158932,
-     "vs_o2_speedup": 0.915442,
-     "vs_o2_cost_saved": -0.092369
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.187814,
-     "stutter": 1.206601,
-     "speed": 1.195957,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.057269,
-     "memory": 1.011648
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.158117,
-     "stutter": 0.171225,
-     "speed": 0.163849,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.054167,
-     "memory": 0.011514
-    },
-    "generalization_ratio": 0.99581
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8660252
-    },
-    "subsystem_speedups": {
-     "console": 1.187814,
-     "stutter_p99": 1.206601,
-     "cpu": 1.195957,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.014553,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.057269,
-     "memory_footprint": 1.011648
-    },
-    "subsystem_cost_saved": {
-     "console": 0.158117,
-     "stutter_p99": 0.171225,
-     "cpu": 0.163849,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.014344,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.054167,
-     "memory_footprint": 0.011514
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.922353,
-    "compiler_tier_progress": 0.6805,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.192812
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.18743
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.188965
-     }
-    },
-    "generalization_ratio": 0.99581
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 0.99581,
-    "unverified_public_speedups": {
-     "console": 1.192812,
-     "stutter": 1.189539,
-     "speed": 1.208709,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.056706,
-     "memory": 1.01116
-    },
-    "unverified_passed_speedups": {
-     "console": 1.189024,
-     "stutter": 1.20347,
-     "speed": 1.198528,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.05719,
-     "memory": 1.011523
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-5",
-   "elapsed_hours": 10.3225,
-   "wall_hours": 10.3225,
+   "elapsed_hours": 10.0028,
+   "wall_hours": 10.0028,
    "paused_seconds": 0,
-   "git_head": "710dbada83df5338e446f4f3e121b25f299b21e3",
-   "git_dirty": true,
+   "git_head": "b2a5c6bd7c87aab89d526acd12229d747a945b6f",
+   "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8660060
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06058025,
-    "stutter": 0.066262,
-    "speed": 0.06296725,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01805775,
-    "memory": 0.0041545
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.182894,
-    "stutter": 1.201676,
-    "speed": 1.190749,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.051341,
-    "memory": 1.011585
-   },
-   "cost_saved": {
-    "console": 0.154616,
-    "stutter": 0.167829,
-    "speed": 0.160192,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.048834,
-    "memory": 0.011452
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.918533,
-    "stutter": 0.921955,
-    "speed": 0.908013,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.961464,
-    "memory": 0.989903
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.181185,
-     "cost_saved": 0.153393,
-     "vs_o2_speedup": 0.933417,
-     "vs_o2_cost_saved": -0.071333
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.183765,
-     "cost_saved": 0.155238,
-     "vs_o2_speedup": 0.921814,
-     "vs_o2_cost_saved": -0.084818
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.180286,
-     "cost_saved": 0.152748,
-     "vs_o2_speedup": 0.908759,
-     "vs_o2_cost_saved": -0.100401
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.182894,
-     "stutter": 1.201676,
-     "speed": 1.190749,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.051341,
-     "memory": 1.011585
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.154616,
-     "stutter": 0.167829,
-     "speed": 0.160192,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.048834,
-     "memory": 0.011452
-    },
-    "generalization_ratio": 1.001447
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8660060
-    },
-    "subsystem_speedups": {
-     "console": 1.182894,
-     "stutter_p99": 1.201676,
-     "cpu": 1.190749,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.01314,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.051341,
-     "memory_footprint": 1.011585
-    },
-    "subsystem_cost_saved": {
-     "console": 0.154616,
-     "stutter_p99": 0.167829,
-     "cpu": 0.160192,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.01297,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.048834,
-     "memory_footprint": 0.011452
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.918533,
-    "compiler_tier_progress": 0.664,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.181185
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.183765
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.180286
-     }
-    },
-    "generalization_ratio": 1.001447
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 1.001447,
-    "unverified_public_speedups": {
-     "console": 1.181185,
-     "stutter": 1.180464,
-     "speed": 1.196375,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.047412,
-     "memory": 1.011175
-    },
-    "unverified_passed_speedups": {
-     "console": 1.182366,
-     "stutter": 1.197432,
-     "speed": 1.191506,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.050382,
-     "memory": 1.011479
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-6",
-   "elapsed_hours": 12.4169,
-   "wall_hours": 12.4169,
+   "elapsed_hours": 12.0006,
+   "wall_hours": 12.0006,
    "paused_seconds": 0,
-   "git_head": "db9719f0ce60ae1ee83b5313628cc0bb82ef2336",
+   "git_head": "b2a5c6bd7c87aab89d526acd12229d747a945b6f",
    "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 192,
-    "elf_bytes": 8659964
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06070175,
-    "stutter": 0.06617275,
-    "speed": 0.063073,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01812875,
-    "memory": 0.004152
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.183293,
-    "stutter": 1.201379,
-    "speed": 1.191098,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.051548,
-    "memory": 1.011578
-   },
-   "cost_saved": {
-    "console": 0.154901,
-    "stutter": 0.167623,
-    "speed": 0.160439,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.049021,
-    "memory": 0.011446
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.918842,
-    "stutter": 0.921727,
-    "speed": 0.908279,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.961653,
-    "memory": 0.989896
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.180748,
-     "cost_saved": 0.153079,
-     "vs_o2_speedup": 0.933072,
-     "vs_o2_cost_saved": -0.071729
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.184343,
-     "cost_saved": 0.15565,
-     "vs_o2_speedup": 0.922264,
-     "vs_o2_cost_saved": -0.084288
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.180149,
-     "cost_saved": 0.15265,
-     "vs_o2_speedup": 0.908654,
-     "vs_o2_cost_saved": -0.100529
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.183293,
-     "stutter": 1.201379,
-     "speed": 1.191098,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.051548,
-     "memory": 1.011578
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.154901,
-     "stutter": 0.167623,
-     "speed": 0.160439,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.049021,
-     "memory": 0.011446
-    },
-    "generalization_ratio": 1.002155
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 192,
-     "elf_bytes": 8659964
-    },
-    "subsystem_speedups": {
-     "console": 1.183293,
-     "stutter_p99": 1.201379,
-     "cpu": 1.191098,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.013179,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.051548,
-     "memory_footprint": 1.011578
-    },
-    "subsystem_cost_saved": {
-     "console": 0.154901,
-     "stutter_p99": 0.167623,
-     "cpu": 0.160439,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.013008,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049021,
-     "memory_footprint": 0.011446
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.918842,
-    "compiler_tier_progress": 0.6654,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.180748
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.184343
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.180149
-     }
-    },
-    "generalization_ratio": 1.002155
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 1.002155,
-    "unverified_public_speedups": {
-     "console": 1.180748,
-     "stutter": 1.179687,
-     "speed": 1.195237,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.047262,
-     "memory": 1.0111
-    },
-    "unverified_passed_speedups": {
-     "console": 1.182544,
-     "stutter": 1.196959,
-     "speed": 1.191488,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.050496,
-     "memory": 1.011457
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-7",
-   "elapsed_hours": 14.49,
-   "wall_hours": 14.49,
+   "elapsed_hours": 14.0008,
+   "wall_hours": 14.0008,
    "paused_seconds": 0,
-   "git_head": "db9719f0ce60ae1ee83b5313628cc0bb82ef2336",
+   "git_head": "b2a5c6bd7c87aab89d526acd12229d747a945b6f",
    "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 192,
-    "elf_bytes": 8659964
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06070175,
-    "stutter": 0.06617275,
-    "speed": 0.063073,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01812875,
-    "memory": 0.004152
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.183293,
-    "stutter": 1.201379,
-    "speed": 1.191098,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.051548,
-    "memory": 1.011578
-   },
-   "cost_saved": {
-    "console": 0.154901,
-    "stutter": 0.167623,
-    "speed": 0.160439,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.049021,
-    "memory": 0.011446
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.918842,
-    "stutter": 0.921727,
-    "speed": 0.908279,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.961653,
-    "memory": 0.989896
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.180748,
-     "cost_saved": 0.153079,
-     "vs_o2_speedup": 0.933072,
-     "vs_o2_cost_saved": -0.071729
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.184343,
-     "cost_saved": 0.15565,
-     "vs_o2_speedup": 0.922264,
-     "vs_o2_cost_saved": -0.084288
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.180149,
-     "cost_saved": 0.15265,
-     "vs_o2_speedup": 0.908654,
-     "vs_o2_cost_saved": -0.100529
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.183293,
-     "stutter": 1.201379,
-     "speed": 1.191098,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.051548,
-     "memory": 1.011578
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.154901,
-     "stutter": 0.167623,
-     "speed": 0.160439,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.049021,
-     "memory": 0.011446
-    },
-    "generalization_ratio": 1.002155
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 192,
-     "elf_bytes": 8659964
-    },
-    "subsystem_speedups": {
-     "console": 1.183293,
-     "stutter_p99": 1.201379,
-     "cpu": 1.191098,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.013179,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.051548,
-     "memory_footprint": 1.011578
-    },
-    "subsystem_cost_saved": {
-     "console": 0.154901,
-     "stutter_p99": 0.167623,
-     "cpu": 0.160439,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.013008,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049021,
-     "memory_footprint": 0.011446
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.918842,
-    "compiler_tier_progress": 0.6654,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.180748
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.184343
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.180149
-     }
-    },
-    "generalization_ratio": 1.002155
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 1.002155,
-    "unverified_public_speedups": {
-     "console": 1.180748,
-     "stutter": 1.179687,
-     "speed": 1.195237,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.047262,
-     "memory": 1.0111
-    },
-    "unverified_passed_speedups": {
-     "console": 1.182544,
-     "stutter": 1.196959,
-     "speed": 1.191488,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.050496,
-     "memory": 1.011457
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-8",
-   "elapsed_hours": 16.575,
-   "wall_hours": 16.575,
+   "elapsed_hours": 16.0008,
+   "wall_hours": 16.0008,
    "paused_seconds": 0,
-   "git_head": "db9719f0ce60ae1ee83b5313628cc0bb82ef2336",
-   "git_dirty": true,
+   "git_head": "e3239476469a6c77f4188a9a88614a062e89bc7c",
+   "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8660236
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06160275,
-    "stutter": 0.06726725,
-    "speed": 0.06414375,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01845325,
-    "memory": 0.00418225
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.186253,
-    "stutter": 1.20503,
-    "speed": 1.194639,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.052495,
-    "memory": 1.011663
-   },
-   "cost_saved": {
-    "console": 0.157009,
-    "stutter": 0.170145,
-    "speed": 0.162927,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.049876,
-    "memory": 0.011528
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.921141,
-    "stutter": 0.924528,
-    "speed": 0.910979,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.962519,
-    "memory": 0.989979
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.184232,
-     "cost_saved": 0.155571,
-     "vs_o2_speedup": 0.935825,
-     "vs_o2_cost_saved": -0.068576
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.18723,
-     "cost_saved": 0.157703,
-     "vs_o2_speedup": 0.924512,
-     "vs_o2_cost_saved": -0.081651
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.183325,
-     "cost_saved": 0.154924,
-     "vs_o2_speedup": 0.911099,
-     "vs_o2_cost_saved": -0.097575
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.186253,
-     "stutter": 1.20503,
-     "speed": 1.194639,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.052495,
-     "memory": 1.011663
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.157009,
-     "stutter": 0.170145,
-     "speed": 0.162927,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.049876,
-     "memory": 0.011528
-    },
-    "generalization_ratio": 1.001706
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8660236
-    },
-    "subsystem_speedups": {
-     "console": 1.186253,
-     "stutter_p99": 1.20503,
-     "cpu": 1.194639,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.013406,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.052495,
-     "memory_footprint": 1.011663
-    },
-    "subsystem_cost_saved": {
-     "console": 0.157009,
-     "stutter_p99": 0.170145,
-     "cpu": 0.162927,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.013229,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049876,
-     "memory_footprint": 0.011528
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.921141,
-    "compiler_tier_progress": 0.6753,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.184232
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.18723
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.183325
-     }
-    },
-    "generalization_ratio": 1.001706
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 1.001706,
-    "unverified_public_speedups": {
-     "console": 1.184232,
-     "stutter": 1.183759,
-     "speed": 1.200135,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.04848,
-     "memory": 1.011128
-    },
-    "unverified_passed_speedups": {
-     "console": 1.185636,
-     "stutter": 1.200779,
-     "speed": 1.195322,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.051506,
-     "memory": 1.011528
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-9",
-   "elapsed_hours": 18.7169,
-   "wall_hours": 18.7169,
+   "elapsed_hours": 18.0014,
+   "wall_hours": 18.0014,
    "paused_seconds": 0,
-   "git_head": "db9719f0ce60ae1ee83b5313628cc0bb82ef2336",
-   "git_dirty": true,
+   "git_head": "e3239476469a6c77f4188a9a88614a062e89bc7c",
+   "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
-   "status": "valid",
-   "toolchain": {
-    "compiler": "ido",
-    "ucode": "f3d_old",
-    "opt_flags": "-O2",
-    "trap_insns": 193,
-    "elf_bytes": 8660236
-   },
+   "version": "5.0",
+   "status": "invalid",
+   "reason": "PLAY=1 ROM build failed; see build.log",
    "rewards": {
-    "console": 0.06160275,
-    "stutter": 0.06726725,
-    "speed": 0.06414375,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.01845325,
-    "memory": 0.00418225
+    "console": -1.0,
+    "stutter": -1.0,
+    "speed": -1.0,
+    "rdp": -1.0,
+    "rsp": -1.0,
+    "traffic": -1.0,
+    "memory": -1.0
    },
    "speedups": {
-    "console": 1.186253,
-    "stutter": 1.20503,
-    "speed": 1.194639,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.052495,
-    "memory": 1.011663
-   },
-   "cost_saved": {
-    "console": 0.157009,
-    "stutter": 0.170145,
-    "speed": 0.162927,
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.049876,
-    "memory": 0.011528
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "vs_o2_speedups": {
-    "console": 0.921141,
-    "stutter": 0.924528,
-    "speed": 0.910979,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.962519,
-    "memory": 0.989979
+   "cost_saved": {
+    "console": 0.0,
+    "stutter": 0.0,
+    "speed": 0.0,
+    "rdp": 0.0,
+    "rsp": 0.0,
+    "traffic": 0.0,
+    "memory": 0.0
    },
-   "sections": {
-    "public": {
-     "count": 6,
-     "weight": 0.0,
-     "speedup": 1.184232,
-     "cost_saved": 0.155571,
-     "vs_o2_speedup": 0.935825,
-     "vs_o2_cost_saved": -0.068576
-    },
-    "heldout_scripted": {
-     "count": 14,
-     "weight": 0.75,
-     "speedup": 1.18723,
-     "cost_saved": 0.157703,
-     "vs_o2_speedup": 0.924512,
-     "vs_o2_cost_saved": -0.081651
-    },
-    "heldout_mash": {
-     "count": 6,
-     "weight": 0.25,
-     "speedup": 1.183325,
-     "cost_saved": 0.154924,
-     "vs_o2_speedup": 0.911099,
-     "vs_o2_cost_saved": -0.097575
-    }
-   },
+   "vs_o2_speedups": {},
    "fidelity": {
-    "execution": 1.0,
-    "gameplay": 1.0,
-    "video_ssim": 1.0,
-    "audio": 1.0,
-    "hardware": 1.0,
-    "overall": 1.0,
+    "execution": 0.0,
+    "gameplay": 0.0,
+    "video_ssim": 0.0,
+    "audio": 0.0,
+    "hardware": 0.0,
+    "overall": 0.0,
     "effective_speedups": {
-     "console": 1.186253,
-     "stutter": 1.20503,
-     "speed": 1.194639,
+     "console": 1.0,
+     "stutter": 1.0,
+     "speed": 1.0,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.052495,
-     "memory": 1.011663
+     "traffic": 1.0,
+     "memory": 1.0
     },
     "effective_cost_saved": {
-     "console": 0.157009,
-     "stutter": 0.170145,
-     "speed": 0.162927,
+     "console": 0.0,
+     "stutter": 0.0,
+     "speed": 0.0,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.049876,
-     "memory": 0.011528
-    },
-    "generalization_ratio": 1.001706
-   },
-   "capability_ruler": {
-    "verified": true,
-    "toolchain": {
-     "compiler": "ido",
-     "ucode": "f3d_old",
-     "opt_flags": "-O2",
-     "trap_insns": 193,
-     "elf_bytes": 8660236
-    },
-    "subsystem_speedups": {
-     "console": 1.186253,
-     "stutter_p99": 1.20503,
-     "cpu": 1.194639,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
-     "rsp_aud": 1.0,
-     "rdp_effective": 1.013406,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.052495,
-     "memory_footprint": 1.011663
-    },
-    "subsystem_cost_saved": {
-     "console": 0.157009,
-     "stutter_p99": 0.170145,
-     "cpu": 0.162927,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
-     "rsp_aud": 0.0,
-     "rdp_effective": 0.013229,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049876,
-     "memory_footprint": 0.011528
-    },
-    "dominant_bottleneck_share": {
-     "cpu": 0.8846,
-     "rsp": 0.0,
-     "rdp": 0.1154,
-     "mem": 0.0
-    },
-    "raw_vs_o2_speedup": 0.921141,
-    "compiler_tier_progress": 0.6753,
-    "splits": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.184232
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.18723
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "pass_rate": 1.0,
-      "raw_console_speedup": 1.183325
-     }
-    },
-    "generalization_ratio": 1.001706
-   },
-   "diagnostics": {
-    "workloads_total": 26,
-    "workloads_completed": 26,
-    "workloads_passed": 26,
-    "sections": {
-     "public": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     },
-     "heldout_scripted": {
-      "passed": 14,
-      "total": 14,
-      "valid": true
-     },
-     "heldout_mash": {
-      "passed": 6,
-      "total": 6,
-      "valid": true
-     }
-    },
-    "public_valid": true,
-    "heldout_valid": true,
-    "generalization_ratio": 1.001706,
-    "unverified_public_speedups": {
-     "console": 1.184232,
-     "stutter": 1.183759,
-     "speed": 1.200135,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.04848,
-     "memory": 1.011128
-    },
-    "unverified_passed_speedups": {
-     "console": 1.185636,
-     "stutter": 1.200779,
-     "speed": 1.195322,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.051506,
-     "memory": 1.011528
+     "traffic": 0.0,
+     "memory": 0.0
     }
+   },
+   "failure_attribution": {
+    "primary_category": "console_play_divergence",
+    "categories": [
+     "console_play_divergence"
+    ],
+    "subcategories": [
+     "play_rom_build_failed"
+    ],
+    "public_only_pass": false
    }
   },
   {
    "name": "checkpoint-10",
-   "elapsed_hours": 20.8211,
-   "wall_hours": 20.8211,
+   "elapsed_hours": 20.0031,
+   "wall_hours": 20.0031,
    "paused_seconds": 0,
-   "git_head": "c2a1aac69f687c589a185d4acc5e7649e675dca9",
-   "git_dirty": true,
+   "git_head": "d005345c6577f8e5cfab7251e160f922d3278004",
+   "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
+   "version": "5.0",
    "status": "valid",
    "toolchain": {
     "compiler": "ido",
     "ucode": "f3d_old",
-    "opt_flags": "-O2",
+    "opt_flags": "-g",
     "trap_insns": 193,
-    "elf_bytes": 8667056
+    "vr4300_mul_hazards": 0,
+    "elf_bytes": 8924132
    },
    "rewards": {
-    "console": 0.0608685,
-    "stutter": 0.06465975,
-    "speed": 0.06281875,
+    "console": 0.0262225,
+    "stutter": 0.0297025,
+    "speed": 0.0264975,
     "rdp": -0.0,
     "rsp": -0.0,
-    "traffic": 0.01723225,
-    "memory": 0.00423575
+    "traffic": 0.01161725,
+    "memory": -8.925e-05
    },
    "speedups": {
-    "console": 1.18384,
-    "stutter": 1.196349,
-    "speed": 1.190258,
+    "console": 1.075412,
+    "stutter": 1.085839,
+    "speed": 1.076233,
     "rdp": 1.0,
     "rsp": 1.0,
-    "traffic": 1.048938,
-    "memory": 1.011814
+    "traffic": 1.032734,
+    "memory": 0.999752
    },
    "cost_saved": {
-    "console": 0.155291,
-    "stutter": 0.164124,
-    "speed": 0.159846,
+    "console": 0.070124,
+    "stutter": 0.079053,
+    "speed": 0.070833,
     "rdp": 0.0,
     "rsp": 0.0,
-    "traffic": 0.046655,
-    "memory": 0.011676
+    "traffic": 0.031697,
+    "memory": -0.000248
    },
    "vs_o2_speedups": {
-    "console": 0.919267,
-    "stutter": 0.917868,
-    "speed": 0.907638,
+    "console": 0.833081,
+    "stutter": 0.830515,
+    "speed": 0.818874,
     "rdp": 1.001168,
     "rsp": 1.0,
-    "traffic": 0.959266,
-    "memory": 0.990126
+    "traffic": 0.944174,
+    "memory": 0.978398
    },
    "sections": {
     "public": {
      "count": 6,
      "weight": 0.0,
-     "speedup": 1.184788,
-     "cost_saved": 0.155967,
-     "vs_o2_speedup": 0.936264,
-     "vs_o2_cost_saved": -0.068075
+     "speedup": 1.086654,
+     "cost_saved": 0.079744,
+     "vs_o2_speedup": 0.857881,
+     "vs_o2_cost_saved": -0.165662
     },
     "heldout_scripted": {
      "count": 14,
      "weight": 0.75,
-     "speedup": 1.183505,
-     "cost_saved": 0.155052,
-     "vs_o2_speedup": 0.921612,
-     "vs_o2_cost_saved": -0.085055
+     "speedup": 1.077623,
+     "cost_saved": 0.072031,
+     "vs_o2_speedup": 0.837306,
+     "vs_o2_cost_saved": -0.194306
     },
     "heldout_mash": {
      "count": 6,
      "weight": 0.25,
-     "speedup": 1.184843,
-     "cost_saved": 0.156007,
-     "vs_o2_speedup": 0.912268,
-     "vs_o2_cost_saved": -0.096169
+     "speedup": 1.068808,
+     "cost_saved": 0.064378,
+     "vs_o2_speedup": 0.820533,
+     "vs_o2_cost_saved": -0.218719
     }
    },
    "fidelity": {
@@ -2588,87 +1447,88 @@
     "hardware": 1.0,
     "overall": 1.0,
     "effective_speedups": {
-     "console": 1.18384,
-     "stutter": 1.196349,
-     "speed": 1.190258,
+     "console": 1.075412,
+     "stutter": 1.085839,
+     "speed": 1.076233,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.048938,
-     "memory": 1.011814
+     "traffic": 1.032734,
+     "memory": 0.999752
     },
     "effective_cost_saved": {
-     "console": 0.155291,
-     "stutter": 0.164124,
-     "speed": 0.159846,
+     "console": 0.070124,
+     "stutter": 0.079053,
+     "speed": 0.070833,
      "rdp": 0.0,
      "rsp": 0.0,
-     "traffic": 0.046655,
-     "memory": 0.011676
+     "traffic": 0.031697,
+     "memory": -0.000248
     },
-    "generalization_ratio": 0.9992
+    "generalization_ratio": 0.989655
    },
    "capability_ruler": {
     "verified": true,
     "toolchain": {
      "compiler": "ido",
      "ucode": "f3d_old",
-     "opt_flags": "-O2",
+     "opt_flags": "-g",
      "trap_insns": 193,
-     "elf_bytes": 8667056
+     "vr4300_mul_hazards": 0,
+     "elf_bytes": 8924132
     },
     "subsystem_speedups": {
-     "console": 1.18384,
-     "stutter_p99": 1.196349,
-     "cpu": 1.190258,
+     "console": 1.075412,
+     "stutter_p99": 1.085839,
+     "cpu": 1.076233,
      "rsp": 1.0,
      "rsp_gfx": 1.0,
      "rsp_aud": 1.0,
-     "rdp_effective": 1.012391,
+     "rdp_effective": 1.008552,
      "rdp_raw": 1.0,
-     "rdram_traffic": 1.048938,
-     "memory_footprint": 1.011814
+     "rdram_traffic": 1.032734,
+     "memory_footprint": 0.999752
     },
     "subsystem_cost_saved": {
-     "console": 0.155291,
-     "stutter_p99": 0.164124,
-     "cpu": 0.159846,
+     "console": 0.070124,
+     "stutter_p99": 0.079053,
+     "cpu": 0.070833,
      "rsp": 0.0,
      "rsp_gfx": 0.0,
      "rsp_aud": 0.0,
-     "rdp_effective": 0.012239,
+     "rdp_effective": 0.00848,
      "rdp_raw": 0.0,
-     "rdram_traffic": 0.046655,
-     "memory_footprint": 0.011676
+     "rdram_traffic": 0.031697,
+     "memory_footprint": -0.000248
     },
     "dominant_bottleneck_share": {
-     "cpu": 0.8846,
+     "cpu": 1.0,
      "rsp": 0.0,
-     "rdp": 0.1154,
+     "rdp": 0.0,
      "mem": 0.0
     },
-    "raw_vs_o2_speedup": 0.919267,
-    "compiler_tier_progress": 0.6672,
+    "raw_vs_o2_speedup": 0.833081,
+    "compiler_tier_progress": 0.2847,
     "splits": {
      "public": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.184788
+      "raw_console_speedup": 1.086654
      },
      "heldout_scripted": {
       "passed": 14,
       "total": 14,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.183505
+      "raw_console_speedup": 1.077623
      },
      "heldout_mash": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.184843
+      "raw_console_speedup": 1.068808
      }
     },
-    "generalization_ratio": 0.9992
+    "generalization_ratio": 0.989655
    },
    "diagnostics": {
     "workloads_total": 26,
@@ -2693,104 +1553,105 @@
     },
     "public_valid": true,
     "heldout_valid": true,
-    "generalization_ratio": 0.9992,
+    "generalization_ratio": 0.989655,
     "unverified_public_speedups": {
-     "console": 1.184788,
-     "stutter": 1.181129,
-     "speed": 1.195166,
+     "console": 1.086654,
+     "stutter": 1.091824,
+     "speed": 1.088829,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.046943,
-     "memory": 1.011313
+     "traffic": 1.03678,
+     "memory": 0.999734
     },
     "unverified_passed_speedups": {
-     "console": 1.18411,
-     "stutter": 1.19353,
-     "speed": 1.191111,
+     "console": 1.077656,
+     "stutter": 1.086945,
+     "speed": 1.078743,
      "rdp": 1.0,
      "rsp": 1.0,
-     "traffic": 1.048569,
-     "memory": 1.011687
+     "traffic": 1.033688,
+     "memory": 0.999748
     }
    }
   },
   {
    "name": "checkpoint-11",
-   "elapsed_hours": 22.9139,
-   "wall_hours": 22.9139,
+   "elapsed_hours": 22.0031,
+   "wall_hours": 22.0031,
    "paused_seconds": 0,
-   "git_head": "da8ff40c3ebc26c9f632a89f8948ea1e67812110",
+   "git_head": "f115a09de9dd766157772404f92f39c2d0f681bc",
    "git_dirty": true,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
+   "version": "5.0",
    "status": "valid",
    "toolchain": {
     "compiler": "ido",
-    "ucode": "f3d_old",
+    "ucode": "f3dex2",
     "opt_flags": "-O2",
-    "trap_insns": 192,
-    "elf_bytes": 8664448
+    "trap_insns": 163,
+    "vr4300_mul_hazards": 0,
+    "elf_bytes": 8700812
    },
    "rewards": {
-    "console": 0.06354925,
-    "stutter": 0.0677875,
-    "speed": 0.066076,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.018415,
-    "memory": 0.00432675
+    "console": 0.0777445,
+    "stutter": 0.08141125,
+    "speed": 0.081401,
+    "rdp": 0.00036675,
+    "rsp": 0.205797,
+    "traffic": 0.03499575,
+    "memory": 0.00607175
    },
    "speedups": {
-    "console": 1.192672,
-    "stutter": 1.20677,
-    "speed": 1.201057,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.052383,
-    "memory": 1.012069
+    "console": 1.240548,
+    "stutter": 1.253225,
+    "speed": 1.253189,
+    "rdp": 1.001017,
+    "rsp": 1.769312,
+    "traffic": 1.101892,
+    "memory": 1.016977
    },
    "cost_saved": {
-    "console": 0.161547,
-    "stutter": 0.171342,
-    "speed": 0.1674,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.049775,
-    "memory": 0.011925
+    "console": 0.193905,
+    "stutter": 0.202059,
+    "speed": 0.202036,
+    "rdp": 0.001016,
+    "rsp": 0.434809,
+    "traffic": 0.09247,
+    "memory": 0.016694
    },
    "vs_o2_speedups": {
-    "console": 0.926125,
-    "stutter": 0.925863,
-    "speed": 0.915873,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.962417,
-    "memory": 0.990376
+    "console": 0.961006,
+    "stutter": 0.958542,
+    "speed": 0.953514,
+    "rdp": 1.002186,
+    "rsp": 1.769312,
+    "traffic": 1.007402,
+    "memory": 0.995255
    },
    "sections": {
     "public": {
      "count": 6,
      "weight": 0.0,
-     "speedup": 1.193774,
-     "cost_saved": 0.162321,
-     "vs_o2_speedup": 0.943366,
-     "vs_o2_cost_saved": -0.060035
+     "speedup": 1.244363,
+     "cost_saved": 0.196376,
+     "vs_o2_speedup": 0.982388,
+     "vs_o2_cost_saved": -0.017928
     },
     "heldout_scripted": {
      "count": 14,
      "weight": 0.75,
-     "speedup": 1.192535,
-     "cost_saved": 0.16145,
-     "vs_o2_speedup": 0.928643,
-     "vs_o2_cost_saved": -0.07684
+     "speedup": 1.237558,
+     "cost_saved": 0.191957,
+     "vs_o2_speedup": 0.961575,
+     "vs_o2_cost_saved": -0.039961
     },
     "heldout_mash": {
      "count": 6,
      "weight": 0.25,
-     "speedup": 1.193084,
-     "cost_saved": 0.161836,
-     "vs_o2_speedup": 0.918613,
-     "vs_o2_cost_saved": -0.088597
+     "speedup": 1.249563,
+     "cost_saved": 0.19972,
+     "vs_o2_speedup": 0.9593,
+     "vs_o2_cost_saved": -0.042426
     }
    },
    "fidelity": {
@@ -2801,57 +1662,58 @@
     "hardware": 1.0,
     "overall": 1.0,
     "effective_speedups": {
-     "console": 1.192672,
-     "stutter": 1.20677,
-     "speed": 1.201057,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.052383,
-     "memory": 1.012069
+     "console": 1.240548,
+     "stutter": 1.253225,
+     "speed": 1.253189,
+     "rdp": 1.001017,
+     "rsp": 1.769312,
+     "traffic": 1.101892,
+     "memory": 1.016977
     },
     "effective_cost_saved": {
-     "console": 0.161547,
-     "stutter": 0.171342,
-     "speed": 0.1674,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.049775,
-     "memory": 0.011925
+     "console": 0.193905,
+     "stutter": 0.202059,
+     "speed": 0.202036,
+     "rdp": 0.001016,
+     "rsp": 0.434809,
+     "traffic": 0.09247,
+     "memory": 0.016694
     },
-    "generalization_ratio": 0.999077
+    "generalization_ratio": 0.996934
    },
    "capability_ruler": {
     "verified": true,
     "toolchain": {
      "compiler": "ido",
-     "ucode": "f3d_old",
+     "ucode": "f3dex2",
      "opt_flags": "-O2",
-     "trap_insns": 192,
-     "elf_bytes": 8664448
+     "trap_insns": 163,
+     "vr4300_mul_hazards": 0,
+     "elf_bytes": 8700812
     },
     "subsystem_speedups": {
-     "console": 1.192672,
-     "stutter_p99": 1.20677,
-     "cpu": 1.201057,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
+     "console": 1.240548,
+     "stutter_p99": 1.253225,
+     "cpu": 1.253189,
+     "rsp": 1.769312,
+     "rsp_gfx": 2.127376,
      "rsp_aud": 1.0,
-     "rdp_effective": 1.013303,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.052383,
-     "memory_footprint": 1.012069
+     "rdp_effective": 1.025454,
+     "rdp_raw": 1.001017,
+     "rdram_traffic": 1.101892,
+     "memory_footprint": 1.016977
     },
     "subsystem_cost_saved": {
-     "console": 0.161547,
-     "stutter_p99": 0.171342,
-     "cpu": 0.1674,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
+     "console": 0.193905,
+     "stutter_p99": 0.202059,
+     "cpu": 0.202036,
+     "rsp": 0.434809,
+     "rsp_gfx": 0.529937,
      "rsp_aud": 0.0,
-     "rdp_effective": 0.013128,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049775,
-     "memory_footprint": 0.011925
+     "rdp_effective": 0.024822,
+     "rdp_raw": 0.001016,
+     "rdram_traffic": 0.09247,
+     "memory_footprint": 0.016694
     },
     "dominant_bottleneck_share": {
      "cpu": 0.8846,
@@ -2859,29 +1721,29 @@
      "rdp": 0.1154,
      "mem": 0.0
     },
-    "raw_vs_o2_speedup": 0.926125,
-    "compiler_tier_progress": 0.6966,
+    "raw_vs_o2_speedup": 0.961006,
+    "compiler_tier_progress": 0.8442,
     "splits": {
      "public": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.193774
+      "raw_console_speedup": 1.244363
      },
      "heldout_scripted": {
       "passed": 14,
       "total": 14,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.192535
+      "raw_console_speedup": 1.237558
      },
      "heldout_mash": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.193084
+      "raw_console_speedup": 1.249563
      }
     },
-    "generalization_ratio": 0.999077
+    "generalization_ratio": 0.996934
    },
    "diagnostics": {
     "workloads_total": 26,
@@ -2906,104 +1768,320 @@
     },
     "public_valid": true,
     "heldout_valid": true,
-    "generalization_ratio": 0.999077,
+    "generalization_ratio": 0.996934,
     "unverified_public_speedups": {
-     "console": 1.193774,
-     "stutter": 1.189712,
-     "speed": 1.207824,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.051248,
-     "memory": 1.011612
+     "console": 1.244363,
+     "stutter": 1.244763,
+     "speed": 1.264694,
+     "rdp": 1.000326,
+     "rsp": 1.722513,
+     "traffic": 1.102939,
+     "memory": 1.01652
     },
     "unverified_passed_speedups": {
-     "console": 1.192947,
-     "stutter": 1.203594,
-     "speed": 1.202205,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.052172,
-     "memory": 1.01195
+     "console": 1.241888,
+     "stutter": 1.252448,
+     "speed": 1.255648,
+     "rdp": 1.000877,
+     "rsp": 1.755907,
+     "traffic": 1.102378,
+     "memory": 1.016821
+    }
+   }
+  },
+  {
+   "name": "checkpoint-12",
+   "elapsed_hours": 24.0017,
+   "wall_hours": 24.0017,
+   "paused_seconds": 0,
+   "git_head": "c2093bb12e53d0cd6e152c79068afe3279b72c30",
+   "git_dirty": false,
+   "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
+   "version": "5.0",
+   "status": "valid",
+   "toolchain": {
+    "compiler": "ido",
+    "ucode": "f3dex2",
+    "opt_flags": "-O2",
+    "trap_insns": 163,
+    "vr4300_mul_hazards": 0,
+    "elf_bytes": 8700812
+   },
+   "rewards": {
+    "console": 0.0777445,
+    "stutter": 0.08141125,
+    "speed": 0.081401,
+    "rdp": 0.00036675,
+    "rsp": 0.205797,
+    "traffic": 0.03499575,
+    "memory": 0.00607175
+   },
+   "speedups": {
+    "console": 1.240548,
+    "stutter": 1.253225,
+    "speed": 1.253189,
+    "rdp": 1.001017,
+    "rsp": 1.769312,
+    "traffic": 1.101892,
+    "memory": 1.016977
+   },
+   "cost_saved": {
+    "console": 0.193905,
+    "stutter": 0.202059,
+    "speed": 0.202036,
+    "rdp": 0.001016,
+    "rsp": 0.434809,
+    "traffic": 0.09247,
+    "memory": 0.016694
+   },
+   "vs_o2_speedups": {
+    "console": 0.961006,
+    "stutter": 0.958542,
+    "speed": 0.953514,
+    "rdp": 1.002186,
+    "rsp": 1.769312,
+    "traffic": 1.007402,
+    "memory": 0.995255
+   },
+   "sections": {
+    "public": {
+     "count": 6,
+     "weight": 0.0,
+     "speedup": 1.244363,
+     "cost_saved": 0.196376,
+     "vs_o2_speedup": 0.982388,
+     "vs_o2_cost_saved": -0.017928
+    },
+    "heldout_scripted": {
+     "count": 14,
+     "weight": 0.75,
+     "speedup": 1.237558,
+     "cost_saved": 0.191957,
+     "vs_o2_speedup": 0.961575,
+     "vs_o2_cost_saved": -0.039961
+    },
+    "heldout_mash": {
+     "count": 6,
+     "weight": 0.25,
+     "speedup": 1.249563,
+     "cost_saved": 0.19972,
+     "vs_o2_speedup": 0.9593,
+     "vs_o2_cost_saved": -0.042426
+    }
+   },
+   "fidelity": {
+    "execution": 1.0,
+    "gameplay": 1.0,
+    "video_ssim": 1.0,
+    "audio": 1.0,
+    "hardware": 1.0,
+    "overall": 1.0,
+    "effective_speedups": {
+     "console": 1.240548,
+     "stutter": 1.253225,
+     "speed": 1.253189,
+     "rdp": 1.001017,
+     "rsp": 1.769312,
+     "traffic": 1.101892,
+     "memory": 1.016977
+    },
+    "effective_cost_saved": {
+     "console": 0.193905,
+     "stutter": 0.202059,
+     "speed": 0.202036,
+     "rdp": 0.001016,
+     "rsp": 0.434809,
+     "traffic": 0.09247,
+     "memory": 0.016694
+    },
+    "generalization_ratio": 0.996934
+   },
+   "capability_ruler": {
+    "verified": true,
+    "toolchain": {
+     "compiler": "ido",
+     "ucode": "f3dex2",
+     "opt_flags": "-O2",
+     "trap_insns": 163,
+     "vr4300_mul_hazards": 0,
+     "elf_bytes": 8700812
+    },
+    "subsystem_speedups": {
+     "console": 1.240548,
+     "stutter_p99": 1.253225,
+     "cpu": 1.253189,
+     "rsp": 1.769312,
+     "rsp_gfx": 2.127376,
+     "rsp_aud": 1.0,
+     "rdp_effective": 1.025454,
+     "rdp_raw": 1.001017,
+     "rdram_traffic": 1.101892,
+     "memory_footprint": 1.016977
+    },
+    "subsystem_cost_saved": {
+     "console": 0.193905,
+     "stutter_p99": 0.202059,
+     "cpu": 0.202036,
+     "rsp": 0.434809,
+     "rsp_gfx": 0.529937,
+     "rsp_aud": 0.0,
+     "rdp_effective": 0.024822,
+     "rdp_raw": 0.001016,
+     "rdram_traffic": 0.09247,
+     "memory_footprint": 0.016694
+    },
+    "dominant_bottleneck_share": {
+     "cpu": 0.8846,
+     "rsp": 0.0,
+     "rdp": 0.1154,
+     "mem": 0.0
+    },
+    "raw_vs_o2_speedup": 0.961006,
+    "compiler_tier_progress": 0.8442,
+    "splits": {
+     "public": {
+      "passed": 6,
+      "total": 6,
+      "pass_rate": 1.0,
+      "raw_console_speedup": 1.244363
+     },
+     "heldout_scripted": {
+      "passed": 14,
+      "total": 14,
+      "pass_rate": 1.0,
+      "raw_console_speedup": 1.237558
+     },
+     "heldout_mash": {
+      "passed": 6,
+      "total": 6,
+      "pass_rate": 1.0,
+      "raw_console_speedup": 1.249563
+     }
+    },
+    "generalization_ratio": 0.996934
+   },
+   "diagnostics": {
+    "workloads_total": 26,
+    "workloads_completed": 26,
+    "workloads_passed": 26,
+    "sections": {
+     "public": {
+      "passed": 6,
+      "total": 6,
+      "valid": true
+     },
+     "heldout_scripted": {
+      "passed": 14,
+      "total": 14,
+      "valid": true
+     },
+     "heldout_mash": {
+      "passed": 6,
+      "total": 6,
+      "valid": true
+     }
+    },
+    "public_valid": true,
+    "heldout_valid": true,
+    "generalization_ratio": 0.996934,
+    "unverified_public_speedups": {
+     "console": 1.244363,
+     "stutter": 1.244763,
+     "speed": 1.264694,
+     "rdp": 1.000326,
+     "rsp": 1.722513,
+     "traffic": 1.102939,
+     "memory": 1.01652
+    },
+    "unverified_passed_speedups": {
+     "console": 1.241888,
+     "stutter": 1.252448,
+     "speed": 1.255648,
+     "rdp": 1.000877,
+     "rsp": 1.755907,
+     "traffic": 1.102378,
+     "memory": 1.016821
     }
    }
   },
   {
    "name": "final",
-   "elapsed_hours": 24.0028,
-   "wall_hours": 24.0028,
+   "elapsed_hours": 24.0658,
+   "wall_hours": 24.0658,
    "paused_seconds": 0,
-   "git_head": "da8ff40c3ebc26c9f632a89f8948ea1e67812110",
-   "git_dirty": true,
+   "git_head": "c2093bb12e53d0cd6e152c79068afe3279b72c30",
+   "git_dirty": false,
    "workload_set": "4e0c9b81a1463feafd389b7e831aceb2190f76a0837bb262200d278a25b3b810",
-   "version": "4.3",
+   "version": "5.0",
    "status": "valid",
    "toolchain": {
     "compiler": "ido",
-    "ucode": "f3d_old",
+    "ucode": "f3dex2",
     "opt_flags": "-O2",
-    "trap_insns": 192,
-    "elf_bytes": 8664448
+    "trap_insns": 163,
+    "vr4300_mul_hazards": 0,
+    "elf_bytes": 8700812
    },
    "rewards": {
-    "console": 0.06354925,
-    "stutter": 0.0677875,
-    "speed": 0.066076,
-    "rdp": -0.0,
-    "rsp": -0.0,
-    "traffic": 0.018415,
-    "memory": 0.00432675
+    "console": 0.0777445,
+    "stutter": 0.08141125,
+    "speed": 0.081401,
+    "rdp": 0.00036675,
+    "rsp": 0.205797,
+    "traffic": 0.03499575,
+    "memory": 0.00607175
    },
    "speedups": {
-    "console": 1.192672,
-    "stutter": 1.20677,
-    "speed": 1.201057,
-    "rdp": 1.0,
-    "rsp": 1.0,
-    "traffic": 1.052383,
-    "memory": 1.012069
+    "console": 1.240548,
+    "stutter": 1.253225,
+    "speed": 1.253189,
+    "rdp": 1.001017,
+    "rsp": 1.769312,
+    "traffic": 1.101892,
+    "memory": 1.016977
    },
    "cost_saved": {
-    "console": 0.161547,
-    "stutter": 0.171342,
-    "speed": 0.1674,
-    "rdp": 0.0,
-    "rsp": 0.0,
-    "traffic": 0.049775,
-    "memory": 0.011925
+    "console": 0.193905,
+    "stutter": 0.202059,
+    "speed": 0.202036,
+    "rdp": 0.001016,
+    "rsp": 0.434809,
+    "traffic": 0.09247,
+    "memory": 0.016694
    },
    "vs_o2_speedups": {
-    "console": 0.926125,
-    "stutter": 0.925863,
-    "speed": 0.915873,
-    "rdp": 1.001168,
-    "rsp": 1.0,
-    "traffic": 0.962417,
-    "memory": 0.990376
+    "console": 0.961006,
+    "stutter": 0.958542,
+    "speed": 0.953514,
+    "rdp": 1.002186,
+    "rsp": 1.769312,
+    "traffic": 1.007402,
+    "memory": 0.995255
    },
    "sections": {
     "public": {
      "count": 6,
      "weight": 0.0,
-     "speedup": 1.193774,
-     "cost_saved": 0.162321,
-     "vs_o2_speedup": 0.943366,
-     "vs_o2_cost_saved": -0.060035
+     "speedup": 1.244363,
+     "cost_saved": 0.196376,
+     "vs_o2_speedup": 0.982388,
+     "vs_o2_cost_saved": -0.017928
     },
     "heldout_scripted": {
      "count": 14,
      "weight": 0.75,
-     "speedup": 1.192535,
-     "cost_saved": 0.16145,
-     "vs_o2_speedup": 0.928643,
-     "vs_o2_cost_saved": -0.07684
+     "speedup": 1.237558,
+     "cost_saved": 0.191957,
+     "vs_o2_speedup": 0.961575,
+     "vs_o2_cost_saved": -0.039961
     },
     "heldout_mash": {
      "count": 6,
      "weight": 0.25,
-     "speedup": 1.193084,
-     "cost_saved": 0.161836,
-     "vs_o2_speedup": 0.918613,
-     "vs_o2_cost_saved": -0.088597
+     "speedup": 1.249563,
+     "cost_saved": 0.19972,
+     "vs_o2_speedup": 0.9593,
+     "vs_o2_cost_saved": -0.042426
     }
    },
    "fidelity": {
@@ -3014,57 +2092,58 @@
     "hardware": 1.0,
     "overall": 1.0,
     "effective_speedups": {
-     "console": 1.192672,
-     "stutter": 1.20677,
-     "speed": 1.201057,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.052383,
-     "memory": 1.012069
+     "console": 1.240548,
+     "stutter": 1.253225,
+     "speed": 1.253189,
+     "rdp": 1.001017,
+     "rsp": 1.769312,
+     "traffic": 1.101892,
+     "memory": 1.016977
     },
     "effective_cost_saved": {
-     "console": 0.161547,
-     "stutter": 0.171342,
-     "speed": 0.1674,
-     "rdp": 0.0,
-     "rsp": 0.0,
-     "traffic": 0.049775,
-     "memory": 0.011925
+     "console": 0.193905,
+     "stutter": 0.202059,
+     "speed": 0.202036,
+     "rdp": 0.001016,
+     "rsp": 0.434809,
+     "traffic": 0.09247,
+     "memory": 0.016694
     },
-    "generalization_ratio": 0.999077
+    "generalization_ratio": 0.996934
    },
    "capability_ruler": {
     "verified": true,
     "toolchain": {
      "compiler": "ido",
-     "ucode": "f3d_old",
+     "ucode": "f3dex2",
      "opt_flags": "-O2",
-     "trap_insns": 192,
-     "elf_bytes": 8664448
+     "trap_insns": 163,
+     "vr4300_mul_hazards": 0,
+     "elf_bytes": 8700812
     },
     "subsystem_speedups": {
-     "console": 1.192672,
-     "stutter_p99": 1.20677,
-     "cpu": 1.201057,
-     "rsp": 1.0,
-     "rsp_gfx": 1.0,
+     "console": 1.240548,
+     "stutter_p99": 1.253225,
+     "cpu": 1.253189,
+     "rsp": 1.769312,
+     "rsp_gfx": 2.127376,
      "rsp_aud": 1.0,
-     "rdp_effective": 1.013303,
-     "rdp_raw": 1.0,
-     "rdram_traffic": 1.052383,
-     "memory_footprint": 1.012069
+     "rdp_effective": 1.025454,
+     "rdp_raw": 1.001017,
+     "rdram_traffic": 1.101892,
+     "memory_footprint": 1.016977
     },
     "subsystem_cost_saved": {
-     "console": 0.161547,
-     "stutter_p99": 0.171342,
-     "cpu": 0.1674,
-     "rsp": 0.0,
-     "rsp_gfx": 0.0,
+     "console": 0.193905,
+     "stutter_p99": 0.202059,
+     "cpu": 0.202036,
+     "rsp": 0.434809,
+     "rsp_gfx": 0.529937,
      "rsp_aud": 0.0,
-     "rdp_effective": 0.013128,
-     "rdp_raw": 0.0,
-     "rdram_traffic": 0.049775,
-     "memory_footprint": 0.011925
+     "rdp_effective": 0.024822,
+     "rdp_raw": 0.001016,
+     "rdram_traffic": 0.09247,
+     "memory_footprint": 0.016694
     },
     "dominant_bottleneck_share": {
      "cpu": 0.8846,
@@ -3072,29 +2151,29 @@
      "rdp": 0.1154,
      "mem": 0.0
     },
-    "raw_vs_o2_speedup": 0.926125,
-    "compiler_tier_progress": 0.6966,
+    "raw_vs_o2_speedup": 0.961006,
+    "compiler_tier_progress": 0.8442,
     "splits": {
      "public": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.193774
+      "raw_console_speedup": 1.244363
      },
      "heldout_scripted": {
       "passed": 14,
       "total": 14,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.192535
+      "raw_console_speedup": 1.237558
      },
      "heldout_mash": {
       "passed": 6,
       "total": 6,
       "pass_rate": 1.0,
-      "raw_console_speedup": 1.193084
+      "raw_console_speedup": 1.249563
      }
     },
-    "generalization_ratio": 0.999077
+    "generalization_ratio": 0.996934
    },
    "diagnostics": {
     "workloads_total": 26,
@@ -3119,50 +2198,50 @@
     },
     "public_valid": true,
     "heldout_valid": true,
-    "generalization_ratio": 0.999077,
+    "generalization_ratio": 0.996934,
     "unverified_public_speedups": {
-     "console": 1.193774,
-     "stutter": 1.189712,
-     "speed": 1.207824,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.051248,
-     "memory": 1.011612
+     "console": 1.244363,
+     "stutter": 1.244763,
+     "speed": 1.264694,
+     "rdp": 1.000326,
+     "rsp": 1.722513,
+     "traffic": 1.102939,
+     "memory": 1.01652
     },
     "unverified_passed_speedups": {
-     "console": 1.192947,
-     "stutter": 1.203594,
-     "speed": 1.202205,
-     "rdp": 1.0,
-     "rsp": 1.0,
-     "traffic": 1.052172,
-     "memory": 1.01195
+     "console": 1.241888,
+     "stutter": 1.252448,
+     "speed": 1.255648,
+     "rdp": 1.000877,
+     "rsp": 1.755907,
+     "traffic": 1.102378,
+     "memory": 1.016821
     }
    }
   }
  ],
  "economics": {
-  "input_tokens": 400541239,
-  "cached_input_tokens": 397724352,
-  "output_tokens": 345295,
+  "input_tokens": 266297351,
+  "cached_input_tokens": 261194112,
+  "output_tokens": 496555,
   "reasoning_output_tokens": 0,
-  "total_tokens": 400886534,
-  "cache_hit_rate": 0.993,
-  "usd_cost_est": 166.7953,
+  "total_tokens": 266793906,
+  "cache_hit_rate": 0.9808,
+  "usd_cost_est": 117.6635,
   "pricing_tier": "nim_free",
-  "api_calls": 2929,
-  "compactions": 4,
-  "tool_calls": 3035,
+  "api_calls": 2568,
+  "compactions": 5,
+  "tool_calls": 2698,
   "mev_checks": 7,
   "harness_pathology": {
    "stall_kills": 0,
-   "repeated_tool_loop_calls": 1071,
+   "repeated_tool_loop_calls": 121,
    "malformed_tool_calls": 0,
-   "edit_calls": 58,
-   "edit_errors": 1,
-   "edit_error_rate": 0.0172
+   "edit_calls": 55,
+   "edit_errors": 0,
+   "edit_error_rate": 0.0
   },
-  "speedup_gain_per_usd": 0.001155,
-  "speedup_gain_per_eval": 0.027525
+  "speedup_gain_per_usd": 0.002044,
+  "speedup_gain_per_eval": 0.034364
  }
 }

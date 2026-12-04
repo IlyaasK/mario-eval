@@ -85,18 +85,36 @@ def extract_run(run_dir):
                 "reasoning_output_tokens": t_re,
             })
 
-    # 1b. Kimi Code sessions (`sessions/kimi/**/wire.jsonl` -> StatusUpdate.token_usage)
-    kimi_files = sorted(glob.glob(str(rdir / "sessions" / "kimi" / "**" / "wire.jsonl"), recursive=True))
+    # 1b. Kimi Code sessions (`sessions/{kimi,kimi-code}/**/wire.jsonl` -> token_usage or usage.record)
+    kimi_files = sorted(
+        glob.glob(str(rdir / "sessions" / "kimi" / "**" / "wire.jsonl"), recursive=True)
+        + glob.glob(str(rdir / "sessions" / "kimi-code" / "**" / "wire.jsonl"), recursive=True)
+    )
     kimi_tokens_found = False
     for kf in kimi_files:
         k_in = k_ca = k_ou = 0
         with open(kf, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if "token_usage" not in line:
+                if "token_usage" not in line and "usage.record" not in line and "compaction" not in line:
                     continue
                 try:
                     d = json.loads(line)
                 except Exception:
+                    continue
+                if d.get("type") in ("context.compacted", "compaction.completed", "compaction"):
+                    compactions += 1
+                    continue
+                if d.get("type") == "usage.record" and isinstance(d.get("usage"), dict):
+                    tu = d["usage"]
+                    kimi_tokens_found = True
+                    api_calls += 1
+                    i_o = int(tu.get("inputOther", tu.get("input_other", 0)) or 0)
+                    i_cr = int(tu.get("inputCacheRead", tu.get("input_cache_read", 0)) or 0)
+                    i_cc = int(tu.get("inputCacheCreation", tu.get("input_cache_creation", 0)) or 0)
+                    o_v = int(tu.get("output", 0) or 0)
+                    k_in += i_o + i_cr + i_cc
+                    k_ca += i_cr
+                    k_ou += o_v
                     continue
                 msg = d.get("message") or d
                 pl = msg.get("payload") if isinstance(msg, dict) else None
@@ -192,6 +210,20 @@ def extract_run(run_dir):
                         tool_calls += 1
                 elif t == "tool_use":
                     tool_calls += 1
+                elif d.get("role") == "assistant" and isinstance(d.get("tool_calls"), list):
+                    for tc in d["tool_calls"]:
+                        if not isinstance(tc, dict):
+                            continue
+                        tool_calls += 1
+                        fn = tc.get("function") or {}
+                        tname = str(fn.get("name") or "")
+                        targs = str(fn.get("arguments") or "")
+                        if tname.lower() in ("edit", "strreplacefile", "replace", "write"):
+                            edit_calls += 1
+                        sig = f"{tname}:{targs[:300]}"
+                        if recent_calls.count(sig) >= 4:
+                            repeated_loop_calls += 1
+                        recent_calls.append(sig)
                 elif t == "message_end":
                     msg = d.get("message") or {}
                     if msg.get("role") == "assistant":
@@ -230,6 +262,24 @@ def extract_run(run_dir):
     mh = rdir / "mev-history.jsonl"
     if mh.is_file():
         mev_checks = sum(1 for ln in mh.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+    if mev_checks == 0:
+        # Fallback: count explicit `mev check` shell tool invocations in agent-*.log
+        for alog in sorted(rdir.glob("agent-*.log")):
+            for line in alog.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "mev check" not in line or not line.lstrip().startswith("{"):
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if d.get("role") == "assistant" and isinstance(d.get("tool_calls"), list):
+                    for tc in d["tool_calls"]:
+                        fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+                        if str(fn.get("name") or "").lower() in ("bash", "shell", "sh") and "mev check" in str(fn.get("arguments") or ""):
+                            mev_checks += 1
+                elif d.get("type") == "tool_execution_start" and str(d.get("toolName") or "").lower() in ("bash", "shell"):
+                    if "mev check" in json.dumps(d.get("args") or {}):
+                        mev_checks += 1
 
     econ = {
         "input_tokens": tot_in,

@@ -4,9 +4,9 @@
   "kind": "agent",
   "provider": "StepFun \u00b7 NVIDIA NIM",
   "harness": "omp 19.2.1",
-  "graded": "2026-12-02",
+  "graded": "2026-12-03 (v5.0)",
   "hours": 24,
   "repo_url": "",
-  "commit": "e04b765",
-  "notes": "Completed 24-hour autonomous v4.3 run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 12/12 valid 26-route host checkpoints (99.8% retained at 24h: 1.335x peak at 21.0h, 1.333x final; 0.987x held/pub generalization) across 30 commits under IDO + F3DEX2 via per-file IDO -O2/-O3 tuning, squared-radius object collision, and compliant RA opaque render modes (zero IM_RD UB)."
+  "commit": "236f968",
+  "notes": "Completed 24-hour autonomous v5.0 run on oh-my-pi 19.2.1 (--thinking high, 262K ctx / 210K compaction, edit.mode=replace) via NVIDIA NIM. 9/11 valid 26-route host checkpoints plus clean final (1.006x held/pub generalization, 1.0000 SSIM/audio/HW fidelity, 4.6% Kaze 8-gram overlap), reaching 1.339x console speedup (25.3% frame time saved, 1.037x vs GCC -O2, 1.367x CPU, 1.769x RSP; up from 1.335x in v4.3) purely under 1996 IDO + F3DEX2 via 31 optimized files (+468 lines across libultra gu* matrix/trig math, osMesg, and engine hot paths). 661.3M tokens (99.3% cached), 93 mev checks, 4.6% edit error rate."
 }
