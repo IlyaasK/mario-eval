@@ -37,8 +37,14 @@ if [ -d "$CORPUS_DIR" ] && [ -d "$CACHE_DIR" ] && [ -f "/opt/mario-eval/grader/g
     GRADE_RC=$?
   fi
 elif [ -n "${MEV_GRADER_URL:-}" ] && command -v mev >/dev/null 2>&1; then
-  mev check --json >"$OUT_DIR/summary.json" 2>"$LOG_DIR/grader.log"
+  rm -f /tmp/mev-last-check/summary.json
+  mev check --json >"$OUT_DIR/stdout.json" 2>"$LOG_DIR/grader.log"
   GRADE_RC=$?
+  if [ -f /tmp/mev-last-check/summary.json ]; then
+    cp /tmp/mev-last-check/summary.json "$OUT_DIR/summary.json"
+  elif [ -s "$OUT_DIR/stdout.json" ]; then
+    cp "$OUT_DIR/stdout.json" "$OUT_DIR/summary.json"
+  fi
 else
   echo "error: neither /opt/mario-eval clean-room grader nor MEV_GRADER_URL sidecar is available" >"$LOG_DIR/grader.log"
   GRADE_RC=2
@@ -62,13 +68,18 @@ grade_rc = int(sys.argv[4])
 strace_res = audit_strace_log(strace_p) if strace_p.is_file() else {"pass": True, "violations": []}
 
 reward = 0.0
-payload = {
+numeric_rewards = {
+    "reward": 0.0,
+    "speedup": 0.0,
+    "valid": 0,
+    "cost_saved": 0.0,
+}
+details = {
     "status": "invalid",
     "grade_rc": grade_rc,
     "strace_audit": strace_res,
     "reward": 0.0,
     "speedup": 0.0,
-    "ets_harmonic_speedup": 0.0,
 }
 
 if summary_p.is_file():
@@ -76,10 +87,19 @@ if summary_p.is_file():
     prof = (s.get("profiles") or {}).get("console") or {}
     valid = (s.get("status") == "valid") and bool(prof.get("valid")) and bool(strace_res.get("pass"))
     sp = float(prof.get("speedup") or 0.0)
+    cs = float(prof.get("cost_saved") or 0.0)
     # Strict NOP=0.0 rule: an unmodified 1996 baseline (speedup <= 1.005x) MUST score 0.0
     if valid and sp > 1.005:
         reward = round(max(0.0, math.log2(sp) / 4.0), 6)
-    payload.update({
+    numeric_rewards = {
+        "reward": reward,
+        "speedup": round(sp, 6),
+        "valid": 1 if valid else 0,
+        "cost_saved": round(cs, 6),
+    }
+    if prof.get("vs_o2_speedup") is not None:
+        numeric_rewards["vs_o2_speedup"] = round(float(prof["vs_o2_speedup"]), 6)
+    details.update({
         "status": "valid" if valid else "invalid",
         "speedup": round(sp, 4),
         "vs_o2_speedup": prof.get("vs_o2_speedup"),
@@ -90,6 +110,7 @@ if summary_p.is_file():
     (log_dir / "summary.json").write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8")
 
 (log_dir / "reward.txt").write_text(f"{reward:.6f}\n", encoding="utf-8")
-(log_dir / "reward.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-print(json.dumps(payload, indent=2))
+(log_dir / "reward.json").write_text(json.dumps(numeric_rewards, indent=2) + "\n", encoding="utf-8")
+(log_dir / "details.json").write_text(json.dumps(details, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(details, indent=2))
 PY

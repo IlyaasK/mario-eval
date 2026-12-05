@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Native ZCode (zcode 0.18+) runner for GLM 5.3 Flash via NVIDIA NIM relay.
+# Native ZCode (zcode 4.0 / CLI 0.18+) runner for GLM 5.3 Flash via NVIDIA NIM relay.
 # Runs fully autonomously (`--mode yolo`) inside the isolated task container.
-# Usage inside container:
-#   MOUNT /usr/lib/zcode -> /opt/zcode:ro, node -> /usr/local/bin/node:ro
-#   Set ZCODE_MODEL (default: z-ai/glm-5.3-flash), ZCODE_BASE_URL (default: http://relay:8765/v1)
+# Note: Relay must strip vendor-specific keys (`enable_thinking`, `reasoning`) unsupported by NIM.
 set -euo pipefail
 
 PROMPT="${1:-}"
@@ -15,29 +13,55 @@ HOME_DIR="${HOME:-/home/agent}"
 ZCODE_CFG_DIR="$HOME_DIR/.zcode/v2"
 mkdir -p "$ZCODE_CFG_DIR"
 
-MODEL="${ZCODE_MODEL:-z-ai/glm-5.3-flash}"
+# Using "GLM-5.3-Flash" inherits native GLM-5.3-Flash capabilities from zcode-builtin.json
+# while the NIM relay rewrites the upstream model id to "z-ai/glm-5.3-flash".
+MODEL_ID="${ZCODE_MODEL_ID:-GLM-5.3-Flash}"
 BASE_URL="${ZCODE_BASE_URL:-http://relay:8765/v1}"
 API_KEY="${ZCODE_API_KEY:-relay}"
 
-# Write ZCode v2 provider config pointing to the local sandboxed NIM relay
 cat > "$ZCODE_CFG_DIR/provider_config.json" <<EOF
 {
-  "defaultProvider": "nim",
-  "defaultModel": "${MODEL}",
-  "providers": {
-    "nim": {
-      "type": "openai",
-      "baseUrl": "${BASE_URL}",
-      "apiKey": "${API_KEY}",
-      "models": ["${MODEL}"]
+  "schemaVersion": 1,
+  "config": {
+    "providerOrder": ["nim"],
+    "providerConfigRules": {
+      "providerRules": [
+        {
+          "providerId": "nim",
+          "providerName": "NVIDIA NIM Relay",
+          "enabled": true,
+          "config": {
+            "group": "standard-personal",
+            "access": {
+              "type": "api-key",
+              "apiKey": "${API_KEY}"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "${BASE_URL}"
+            },
+            "personalModelIds": ["${MODEL_ID}"],
+            "modelOrder": ["${MODEL_ID}"],
+            "visibility": "visible"
+          }
+        }
+      ]
+    },
+    "modelConfigRules": {
+      "providerModelRules": [],
+      "manualProviderModelRules": []
+    },
+    "defaultModelSelection": {
+      "providerId": "nim",
+      "modelId": "${MODEL_ID}"
     }
   }
 }
 EOF
 
-SESSION_FLAG="$ZCODE_CFG_DIR/.mev-started"
+SESSION_FLAG="$ZCODE_CFG_DIR/.eval-started"
 resume_args=()
-if [ "${MEV_FRESH_SESSION:-0}" = "1" ]; then
+if [ "${MEV_FRESH_SESSION:-${NES_FRESH_SESSION:-0}}" = "1" ]; then
   rm -f "$SESSION_FLAG"
 elif [ -f "$SESSION_FLAG" ]; then
   resume_args=(-c)
@@ -45,9 +69,9 @@ fi
 touch "$SESSION_FLAG"
 
 NODE_BIN="${NODE_BIN:-/usr/local/bin/node}"
-ZCODE_ENTRY="${ZCODE_ENTRY:-/opt/zcode/bin/zcode.mjs}"
-if [ ! -f "$ZCODE_ENTRY" ] && [ -f "/usr/lib/zcode/bin/zcode.mjs" ]; then
-  ZCODE_ENTRY="/usr/lib/zcode/bin/zcode.mjs"
+ZCODE_ENTRY="${ZCODE_ENTRY:-/usr/lib/zcode/bin/zcode.mjs}"
+if [ ! -f "$ZCODE_ENTRY" ] && [ -f "/opt/zcode/bin/zcode.mjs" ]; then
+  ZCODE_ENTRY="/opt/zcode/bin/zcode.mjs"
 fi
 
 node_flags=()
@@ -55,7 +79,27 @@ if "$NODE_BIN" --no-experimental-ffi --version >/dev/null 2>&1; then
   node_flags=(--no-experimental-ffi)
 fi
 
-exec "$NODE_BIN" "${node_flags[@]}" "$ZCODE_ENTRY" \
+# ZCode --json emits its final JSON payload only at turn completion; emit lightweight
+# activity heartbeats ONLY when ~/.zcode state or relay request count advances so the
+# supervisor's stall detector distinguishes active multi-step turns from true hangs.
+RELAY_STATUS_URL="${BASE_URL%/v1}/status"
+(
+  last_sig=""
+  while sleep 15; do
+    mtime="$(find "$HOME_DIR/.zcode" -maxdepth 4 -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 || true)"
+    rstat="$(curl -fsS --max-time 2 "$RELAY_STATUS_URL" 2>/dev/null || true)"
+    sig="${mtime}|${rstat}"
+    if [ -n "$sig" ] && [ "$sig" != "$last_sig" ]; then
+      last_sig="$sig"
+      # Emit 1 line; awk heartbeat updates on NR==1 and NR%16==0, and also log relay progress
+      printf '{"type":"zcode_activity","ts":%s,"relay":%s}\n' "$(date +%s)" "${rstat:-null}" >&2
+    fi
+  done
+) &
+WATCH_PID=$!
+trap 'kill "$WATCH_PID" 2>/dev/null || true' EXIT
+
+"$NODE_BIN" "${node_flags[@]}" "$ZCODE_ENTRY" \
   --mode yolo \
   --json \
   --no-color \

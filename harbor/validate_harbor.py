@@ -19,6 +19,7 @@ ALLOWED_FILES = {
     "task.toml",
     "instruction.md",
     "environment/Dockerfile",
+    "environment/docker-compose.yaml",
     "solution/solve.sh",
     "tests/test.sh",
 }

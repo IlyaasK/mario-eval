@@ -1,0 +1,87 @@
+# Harbor multi-container clean-room topology for Mario Eval v6.0.
+#
+#   main        Agent sandbox (`mario-eval-task:latest`): N64 toolchain + US SM64 source.
+#               NO grader thresholds, NO reference caches, NO held-out replays.
+#               Attached ONLY to `sandbox` (internal, no internet route).
+#   mev-builder Secret-free build sidecar (`mario-eval-builder:latest`): canonical harness +
+#               compiler toolchain only; mounts `task-work:/task:ro` on internal `buildnet`.
+#   mev-grader  Isolated clean-room grading sidecar (`mario-eval-grader:latest`): patched
+#               ares N64 emulator + grader + reference cache. Delegates untrusted builds
+#               to `mev-builder` over `buildnet`; mounts `task-work:/task:ro`.
+#
+# Prerequisite: build local images once with `./scripts/build-images.sh` using your own
+# legally obtained US Super Mario 64 ROM (`./sm64/setup.sh <rom.z64>`).
+
+services:
+  main:
+    pull_policy: never
+    user: "1000:1000"
+    working_dir: /task/game
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [sandbox]
+    environment:
+      MEV_JOBS: "${MEV_JOBS:-4}"
+      MEV_GRADER_URL: "http://mev-grader:8790"
+      NO_PROXY: "localhost,127.0.0.1,mev-grader"
+    volumes:
+      - task-work:/task
+      - agent-home:/home/agent
+
+  mev-builder:
+    image: ${MARIO_EVAL_BUILDER_IMAGE:-mario-eval-builder:latest}
+    pull_policy: never
+    depends_on:
+      main:
+        condition: service_started
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [buildnet]
+    environment:
+      MEV_JOBS: "${MEV_JOBS:-4}"
+      MEV_MAX_JOBS: "${MEV_MAX_JOBS:-4}"
+    volumes:
+      - task-work:/task:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8791/health').read()"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  mev-grader:
+    image: ${MARIO_EVAL_GRADER_IMAGE:-mario-eval-grader:latest}
+    pull_policy: never
+    depends_on:
+      main:
+        condition: service_started
+      mev-builder:
+        condition: service_healthy
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [sandbox, buildnet]
+    environment:
+      MEV_JOBS: "${MEV_JOBS:-4}"
+      MEV_MAX_JOBS: "${MEV_MAX_JOBS:-4}"
+      MEV_BUILDER_URL: "http://mev-builder:8791"
+    volumes:
+      - task-work:/task:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8790/health').read()"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+volumes:
+  task-work:
+  agent-home:
+
+networks:
+  sandbox:
+    internal: true
+  buildnet:
+    internal: true
