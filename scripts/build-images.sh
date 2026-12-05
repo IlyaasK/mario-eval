@@ -268,3 +268,14 @@ elif [ -z "$(img_label mario-eval-proxy mev.src_hash)" ]; then
 fi
 
 for pid in "${PIDS[@]}"; do wait "$pid"; done
+
+# 7. mario-eval-harbor-verifier (depends on mario-eval, mario-eval-builder, mario-eval-grader)
+if [ -f quickstart/harbor-verifier/Dockerfile ] && [ -f harbor/mario-eval/tests/test.sh ]; then
+  HV_HASH="$(dir_hash quickstart/harbor-verifier harbor/mario-eval/tests):$(img_id mario-eval):$(img_id mario-eval-builder):$(img_id mario-eval-grader)"
+  if [ "$FORCE" -eq 1 ] || ! docker image inspect mario-eval-harbor-verifier:latest >/dev/null 2>&1 || [ "$(img_label mario-eval-harbor-verifier mev.src_hash)" != "$HV_HASH" ]; then
+    docker build --provenance=false --sbom=false -q \
+      --label "mev.src_hash=$HV_HASH" \
+      -f quickstart/harbor-verifier/Dockerfile \
+      -t mario-eval-harbor-verifier . >/dev/null
+  fi
+fi

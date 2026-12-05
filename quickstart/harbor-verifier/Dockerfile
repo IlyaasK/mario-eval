@@ -1,0 +1,46 @@
+# Separate clean-room Harbor verifier image for Mario Eval v6.0.
+#
+# Contains:
+#   - Patched `ares` (`n64run`), `_fast_video.so`, MIPS64 GCC toolchain, `make`, `setpriv`
+#   - Canonical protected harness (`/opt/mario-eval/harness`) + `build-config.json`
+#   - Grader code (`/opt/mario-eval/grader`)
+#   - Precomputed reference cache (`/opt/mario-eval/reference`, root-0700)
+#   - Evaluation replay corpus (`/opt/mario-eval/corpus`, root-0700)
+#   - Bundled `/tests/test.sh` (root-0700) implementing two-phase privilege-dropped verification:
+#       Phase A (PRODUCE): `nobody` (65534:65534) runs `grader.grade build` with zero read
+#                          access to `/opt/mario-eval/reference`, `/opt/mario-eval/corpus`,
+#                          `/tests`, or any mounted held-out suite.
+#       Phase B (GRADE):   `root` runs `grader.grade grade --built <dir>` with zero untrusted
+#                          `Makefile`/agent native code executed.
+#
+# NEVER visible to the agent container (`mario-eval-task:latest`).
+# Build from the mario-eval repo root (after `./scripts/build-images.sh`):
+#   docker build -f quickstart/harbor-verifier/Dockerfile -t mario-eval-harbor-verifier:latest .
+
+ARG GRADER_IMAGE=mario-eval-grader:latest
+ARG CORE_IMAGE=mario-eval:latest
+ARG BUILDER_IMAGE=mario-eval-builder:latest
+
+FROM ${CORE_IMAGE} AS core_src
+FROM ${BUILDER_IMAGE} AS builder_src
+FROM ${GRADER_IMAGE}
+
+USER root
+RUN mkdir -p /opt/mario-eval/harness /task/game /tests
+COPY --from=core_src --chown=root:root /opt/mario-eval/harness /opt/mario-eval/harness
+COPY --from=builder_src --chown=root:root /opt/mario-eval/build-config.json /opt/mario-eval/build-config.json
+COPY --chown=root:root harbor/mario-eval/tests/ /tests/
+
+# Lock down verifier secrets so Phase A (`nobody`, 65534:65534) has ZERO read access,
+# while keeping grader/harness/build-config readable for Phase A clean-room compilation.
+RUN chmod 755 /opt/mario-eval \
+    && chmod -R a+rX /opt/mario-eval/grader /opt/mario-eval/harness /opt/mario-eval/tools \
+    && chmod 644 /opt/mario-eval/build-config.json \
+    && chown -R root:root /opt/mario-eval/reference /opt/mario-eval/corpus /tests \
+    && chmod 700 /opt/mario-eval/reference /opt/mario-eval/corpus /tests \
+    && chmod 700 /tests/test.sh
+
+ENV HOME=/root
+ENV PYTHONPATH=/opt/mario-eval
+WORKDIR /task/game
+CMD ["sleep", "infinity"]
