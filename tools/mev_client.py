@@ -24,6 +24,11 @@
   mev diff REPLAY [--frames N]  run any custom replay file against /task/game and the 1996
                                 baseline and check execution, hardware, gameplay, video,
                                 and audio gates
+  mev submit [-m MSG] [--force] run full `mev check`, commit if valid, and update the
+                                verified best milestone (`refs/mev/winner`)
+  mev restore-winner            snapshot current WIP to `refs/mev/wip-<ts>` and restore
+                                `/task/game` to the verified `refs/mev/winner` commit
+  mev submissions               list recorded verified milestones and active winner
   mev workloads                 list public workloads
   mev restore-assets            restore extracted SM64 assets offline if deleted
 
@@ -245,7 +250,7 @@ def _local_git_meta():
         return "", False
 
 
-def call_grader(argv, skip_build=False, replay_text=None):
+def call_grader(argv, skip_build=False, replay_text=None, exit_on_done=True):
     url = os.environ.get("MEV_GRADER_URL", "http://mev-grader:8790")
     u = urllib.parse.urlparse(url)
     host = u.hostname or "mev-grader"
@@ -308,11 +313,154 @@ def call_grader(argv, skip_build=False, replay_text=None):
                     pass
             elif t == "x":
                 exit_code = int(msg.get("rc", 1))
-        sys.exit(exit_code)
+        if exit_on_done:
+            sys.exit(exit_code)
+        return exit_code
     except ConnectionRefusedError:
         sys.exit(f"mev-grader sidecar unreachable at {url}")
     finally:
         conn.close()
+
+
+SUBMISSIONS_LOG = pathlib.Path("/task/.mev-submissions.jsonl")
+WINNER_REF = "refs/mev/winner"
+
+
+def _load_submissions():
+    rows = []
+    if SUBMISSIONS_LOG.is_file():
+        for line in SUBMISSIONS_LOG.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                rows.append(json.loads(s))
+            except Exception:
+                pass
+    return rows
+
+
+def _git_out(*args, check=True):
+    r = subprocess.run(["git", "-C", str(GAME), *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        sys.exit(f"git {' '.join(args)} failed: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def cmd_submit(message=None, force=False, fast=False):
+    """Proximus-style verified milestone rail: verify via `mev check`, commit, update `refs/mev/winner`."""
+    import time
+
+    summary_file = pathlib.Path("/tmp/mev-last-check/summary.json")
+    try:
+        summary_file.unlink()
+    except FileNotFoundError:
+        pass
+
+    check_argv = ["check", "--fast"] if fast else ["check"]
+    if fast:
+        local_build(quiet_stdout=True)
+    rc = call_grader(check_argv, skip_build=fast, exit_on_done=False)
+    if rc != 0 or not summary_file.is_file():
+        sys.exit(f"submit rejected: `mev {' '.join(check_argv)}` did not pass (rc={rc}). Existing winner preserved.")
+
+    summary = json.loads(summary_file.read_text(encoding="utf-8"))
+    prof = (summary.get("profiles") or {}).get("console") or {}
+    valid = (summary.get("status") == "valid") and bool(prof.get("valid"))
+    if not valid:
+        sys.exit("submit rejected: submission failed one or more correctness gates. Existing winner preserved.")
+
+    speedup = float(prof.get("speedup") or 0.0)
+    est_fps = prof.get("est_fps")
+    vs_o2 = prof.get("vs_o2_speedup")
+
+    # Commit dirty working tree cleanly so refs/mev/winner points to an immutable commit
+    dirty = bool(_git_out("status", "--porcelain", check=False))
+    if dirty:
+        _git_out("add", "-A")
+        msg = message or f"mev submit: verified {speedup:.4f}x console speedup"
+        _git_out(
+            "-c", "user.name=agent", "-c", "user.email=agent@mario-eval",
+            "commit", "-m", msg,
+        )
+    head = _git_out("rev-parse", "HEAD")
+
+    prev = _load_submissions()
+    best_prev = max((float(r.get("speedup") or 0.0) for r in prev if r.get("is_winner")), default=0.0)
+    becomes_winner = force or (speedup > best_prev) or (not _git_out("rev-parse", "--verify", WINNER_REF, check=False))
+
+    if becomes_winner:
+        _git_out("update-ref", WINNER_REF, head)
+
+    rec = {
+        "ts": int(time.time()),
+        "commit": head,
+        "speedup": round(speedup, 6),
+        "est_fps": round(float(est_fps), 3) if est_fps is not None else None,
+        "vs_o2_speedup": round(float(vs_o2), 6) if vs_o2 is not None else None,
+        "fast_check": bool(fast),
+        "message": message or "",
+        "is_winner": becomes_winner,
+    }
+    SUBMISSIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with SUBMISSIONS_LOG.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+    if becomes_winner:
+        print(f"SUBMITTED WINNER: commit={head[:10]} speedup={speedup:.4f}x (prev best={best_prev:.4f}x) -> {WINNER_REF}")
+    else:
+        print(f"RECORDED (not faster than winner {best_prev:.4f}x): commit={head[:10]} speedup={speedup:.4f}x (pass --force to replace winner)")
+
+
+def cmd_restore_winner():
+    """Safely snapshot current WIP and restore `/task/game` to the verified `refs/mev/winner` commit."""
+    import time
+
+    winner = _git_out("rev-parse", "--verify", WINNER_REF, check=False)
+    if not winner:
+        sys.exit(f"no verified winner recorded yet ({WINNER_REF} not found). Run `mev submit` after a passing `mev check`.")
+
+    cur_head = _git_out("rev-parse", "HEAD")
+    dirty = bool(_git_out("status", "--porcelain", check=False))
+    ts = int(time.time())
+    wip_ref = f"refs/mev/wip-{ts}"
+    if dirty:
+        _git_out("add", "-A")
+        _git_out(
+            "-c", "user.name=agent", "-c", "user.email=agent@mario-eval",
+            "commit", "-m", f"mev restore-winner: snapshot WIP before restoring {winner[:10]}",
+        )
+        wip_sha = _git_out("rev-parse", "HEAD")
+        _git_out("update-ref", wip_ref, wip_sha)
+        print(f"saved dirty WIP snapshot to {wip_ref} ({wip_sha[:10]})")
+    elif cur_head != winner:
+        _git_out("update-ref", wip_ref, cur_head)
+        print(f"saved previous HEAD to {wip_ref} ({cur_head[:10]})")
+
+    _git_out("reset", "--hard", winner)
+    _git_out("clean", "-fd", "-e", "build", "-e", "build_play")
+    rows = [r for r in _load_submissions() if r.get("commit") == winner]
+    sp = rows[-1].get("speedup") if rows else None
+    sp_str = f" ({sp:.4f}x)" if sp is not None else ""
+    print(f"RESTORED WINNER: {winner[:10]}{sp_str} -> /task/game is now at verified {WINNER_REF}")
+
+
+def cmd_submissions():
+    """List all verified `mev submit` milestones and mark the active winner."""
+    winner = _git_out("rev-parse", "--verify", WINNER_REF, check=False)
+    rows = _load_submissions()
+    if not rows:
+        print("No verified submissions recorded yet. Run `mev submit` after a passing optimization.")
+        return
+    print(f"{'WIN':<4} {'COMMIT':<10} {'SPEEDUP':>9} {'VS_O2':>8} {'MODE':<6} MESSAGE")
+    for r in rows:
+        c = str(r.get("commit") or "")
+        mark = "*" if (winner and c == winner) else ""
+        sp = float(r.get("speedup") or 0.0)
+        vo2 = r.get("vs_o2_speedup")
+        vo2_s = f"{float(vo2):.4f}x" if vo2 is not None else "-"
+        mode = "fast" if r.get("fast_check") else "full"
+        print(f"{mark:<4} {c[:10]:<10} {sp:>8.4f}x {vo2_s:>8} {mode:<6} {r.get('message', '')}")
 
 
 def main():
@@ -334,6 +482,12 @@ def main():
     p_dif = sub.add_parser("diff", help="run custom replay against /task/game and the 1996 baseline")
     p_dif.add_argument("replay", help="path to controller replay .txt")
     p_dif.add_argument("--frames", type=int, default=0, help="override frame count")
+    p_sub = sub.add_parser("submit", help="verify via `mev check`, commit, and pin fastest winner to refs/mev/winner")
+    p_sub.add_argument("-m", "--message", default=None, help="optional commit/milestone note")
+    p_sub.add_argument("--force", action="store_true", help="update refs/mev/winner even if slower than previous winner")
+    p_sub.add_argument("--fast", action="store_true", help="verify via `mev check --fast` (faster iteration, skips PLAY=1)")
+    sub.add_parser("restore-winner", help="snapshot WIP to refs/mev/wip-<ts> and restore /task/game to refs/mev/winner")
+    sub.add_parser("submissions", help="list recorded verified milestones and active winner")
     sub.add_parser("restore-assets", help="restore missing SM64 assets from the offline archive")
     p_run = sub.add_parser("run", help="run one or --all public courses and print hardware cost breakdown")
     p_run.add_argument("workload", nargs="?", default=None, help="public course ID (bob, wf, jrb, ddd, bitfs, rr)")
@@ -353,6 +507,15 @@ def main():
         return
     if args.cmd == "restore-assets":
         restore_assets()
+        return
+    if args.cmd == "restore-winner":
+        cmd_restore_winner()
+        return
+    if args.cmd == "submissions":
+        cmd_submissions()
+        return
+    if args.cmd == "submit":
+        cmd_submit(message=args.message, force=args.force, fast=args.fast)
         return
 
     # Local fallback ONLY if grader exists locally and MEV_GRADER_URL is not configured

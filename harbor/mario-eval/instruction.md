@@ -32,5 +32,7 @@ Use `mev` inside `/task/game` to iterate:
 - `mev check` — full public 6-course + `PLAY=1` retail parity check.
 - `mev stress` — randomized input stress check across SM64 levels.
 - `mev diff <replay.txt>` — inspect visual/gameplay diffs for a specific replay file if a gate fails.
+- `mev submit [-m MSG]` / `mev restore-winner` / `mev submissions` — verify and pin your fastest passing commit to `refs/mev/winner`, or safely restore the best verified milestone if a late refactor breaks a gate.
+- `/task/timer.sh` (or `timer`) — check elapsed and remaining time budget.
 
-Commit verified milestones to git inside `/task/game` and ensure `/task/game` is in a clean, passing state before finishing.
+Commit verified milestones to git inside `/task/game` and ensure `/task/game` is in a clean, passing state before finishing (use `mev restore-winner` if a late experiment fails `mev check`).

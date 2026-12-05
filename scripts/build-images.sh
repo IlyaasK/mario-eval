@@ -165,7 +165,7 @@ BB_ID="$(img_id mario-eval-builder-base)"
 GSB_ID="$(img_id mario-eval-grader-base)"
 
 # 6. ALL 5 sub-second leaf images IN PARALLEL (zero RUN layers, ~200-350 KB each!)
-LEAF_HASH="$(dir_hash quickstart/task/Dockerfile "$TASK_DOC" "$CORPUS_DIR/replays/public" spec tools/mev_client.py):$TB_ID"
+LEAF_HASH="$(dir_hash quickstart/task/Dockerfile quickstart/task/timer.sh "$TASK_DOC" "$CORPUS_DIR/replays/public" spec tools/mev_client.py):$TB_ID"
 BL_HASH="$(dir_hash quickstart/builder/Dockerfile "$CORPUS_DIR/grader.json" sm64/harness grader/grade.py grader/contract.py tools/mev_builder_server.py):$BB_ID"
 GS_HASH="$(dir_hash quickstart/grader/Dockerfile "$CORPUS_DIR/grader.json" "$CORPUS_DIR/replays/public" grader tools/mev.py tools/mev_grader_server.py tools/symbolize.py):$GSB_ID"
 PX_HASH="$(dir_hash quickstart/proxy)"
@@ -193,6 +193,11 @@ if [ "$FORCE" -eq 1 ] || [ "$(img_label mario-eval-task mev.src_hash)" != "$LEAF
     chmod -R a-w,a+rX "$CTX_LF/rootfs/task/spec"
     cp -a "$TASK_DOC" "$CTX_LF/rootfs/task/TASK.md"
     chmod 0444 "$CTX_LF/rootfs/task/TASK.md" "$CTX_LF/rootfs/task/spec/MEASUREMENT.md"
+    if [ -f quickstart/task/timer.sh ]; then
+      cp -a quickstart/task/timer.sh "$CTX_LF/rootfs/task/timer.sh"
+      cp -a quickstart/task/timer.sh "$CTX_LF/rootfs/usr/local/bin/timer"
+      chmod 0555 "$CTX_LF/rootfs/task/timer.sh" "$CTX_LF/rootfs/usr/local/bin/timer"
+    fi
     cp -a tools/mev_client.py "$CTX_LF/rootfs/usr/local/bin/mev"
     chmod 0755 "$CTX_LF/rootfs/usr/local/bin/mev"
     docker build --provenance=false --sbom=false -q --label "mev.src_hash=$LEAF_HASH" -t mario-eval-task "$CTX_LF" >/dev/null
