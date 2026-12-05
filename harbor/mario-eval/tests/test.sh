@@ -72,6 +72,23 @@ if [ -n "${MEV_HELDOUT_DIR:-}" ] && [ -d "${MEV_HELDOUT_DIR:-}" ]; then
   EXTRA_ARGS+=(--heldout "$MEV_HELDOUT_DIR")
 fi
 
+# Detect effective container CPU quota (cgroup v2 cpu.max -> fallback nproc) to avoid
+# both under-utilization (hardcoded 4) and 24-thread thrashing inside CPU-limited cgroups.
+EFFECTIVE_JOBS="${MEV_JOBS:-$(python3 -I - <<'PY'
+import os, pathlib
+n = os.cpu_count() or 4
+try:
+    parts = pathlib.Path("/sys/fs/cgroup/cpu.max").read_text().split()
+    if parts[0] != "max":
+        quota, period = int(parts[0]), int(parts[1])
+        if quota > 0 and period > 0:
+            n = max(1, min(n, quota // period))
+except Exception:
+    pass
+print(n)
+PY
+)}"
+
 # 2. Phase A (PRODUCE as `nobody` — untrusted Makefile/C build with ZERO access to reference/corpus)
 BUILD_RC=0
 if [ -d "$GAME_DIR" ]; then
@@ -84,13 +101,13 @@ if [ -d "$GAME_DIR" ]; then
         PATH="/opt/libdragon/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
         HOME="$NOBODY_HOME"
         TMPDIR="$NOBODY_TMP"
-        MEV_JOBS="${MEV_JOBS:-4}"
+        MEV_JOBS="$EFFECTIVE_JOBS"
         python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')"
         build "$GAME_DIR" --config "$BUILD_CFG" --out "$BUILT_DIR" --play-smoke
     )
   else
     BUILD_CMD=(
-      env MEV_JOBS="${MEV_JOBS:-4}"
+      env MEV_JOBS="$EFFECTIVE_JOBS"
       python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')"
       build "$GAME_DIR" --config "$BUILD_CFG" --out "$BUILT_DIR" --play-smoke
     )
@@ -116,7 +133,7 @@ fi
 # 3. Phase B (GRADE as `root` — zero untrusted build code executed; only compiled ROMs loaded from --built)
 GRADE_RC=0
 set +e
-python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')" \
+MEV_JOBS="$EFFECTIVE_JOBS" python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')" \
   grade "$GAME_DIR" \
   --corpus "$CORPUS_DIR" \
   --cache "$CACHE_DIR" \

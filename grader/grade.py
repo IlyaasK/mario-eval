@@ -197,17 +197,22 @@ def _verify_rom_matches_elf(rom_path, elf_path):
     return None
 
 
-def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None):
+def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None, already_frozen=False):
     """Build in scratch, retaining only the benchmark ROM, idle/ISV ranges and optional PLAY ROM."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-build-"))
     out_rom = work / "built.z64"
     home, tmp = work / "home", work / "tmp"
     try:
-        sym_err = copy_source_safe(src, work / "src", include_build=False)
-        if sym_err:
-            pathlib.Path(log_path).write_text(f"{sym_err}\n")
-            shutil.rmtree(work, ignore_errors=True)
-            return None, f"integrity audit failed: {sym_err}"
+        if already_frozen:
+            # Caller already ran copy_source_safe() into a private frozen directory;
+            # move it directly into work/src to avoid a redundant 177 MB copy.
+            os.replace(src, work / "src")
+        else:
+            sym_err = copy_source_safe(src, work / "src", include_build=False)
+            if sym_err:
+                pathlib.Path(log_path).write_text(f"{sym_err}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, f"integrity audit failed: {sym_err}"
         # Verify canonical protected harness files if installed in the image,
         # and snapshot protected file hashes from the frozen scratch tree.
         canon_dir = pathlib.Path("/opt/mario-eval/harness")
@@ -401,7 +406,7 @@ def build_submission(args):
         if audit_errs:
             (out / "error.txt").write_text("integrity audit failed: " + "; ".join(audit_errs[:4]))
             return
-        rom, error = build(snap / "src", cfg, out / "build.log", keep_play=args.play_smoke)
+        rom, error = build(snap / "src", cfg, out / "build.log", keep_play=args.play_smoke, already_frozen=True)
     finally:
         shutil.rmtree(snap, ignore_errors=True)
     if rom is None:

@@ -33,4 +33,9 @@ PY
 git add Makefile
 git -c user.name="oracle" -c user.email="oracle@mario-eval" commit -m "oracle: switch to GCC -O2 -fno-fast-math (-mfix4300)" >/dev/null 2>&1 || true
 
-mev build
+# Note: Harbor's separate verifier performs the full clean-room build & PLAY=1 check
+# from transferred source artifacts (excluding build/), so skip redundant local compile
+# unless MEV_ORACLE_LOCAL_BUILD=1 is requested.
+if [ "${MEV_ORACLE_LOCAL_BUILD:-0}" = "1" ]; then
+  mev build
+fi
