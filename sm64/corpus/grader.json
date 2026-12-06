@@ -1,5 +1,5 @@
 {
-  "version": "6.2",
+  "version": "6.3",
   "target": "sm64",
   "contract": "sm64",
   "rom": "build/us/sm64.us.z64",

@@ -42,12 +42,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import zlib
 
 GAME = pathlib.Path("/task/game")
 CORPUS = pathlib.Path("/opt/mario-eval/corpus")
 CACHE = pathlib.Path("/opt/mario-eval/reference")
 BUILD_LOCK = pathlib.Path("/tmp/mev-build.lock")
+_ROM_SHA_CACHE = {}
+_ROM_SHA_LOCK = threading.Lock()
 _MAKE_ENV_ALLOW = ("PATH", "N64_INST", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TERM", "SHELL", "USER")
 _STRIPPED_BUILD_VARS = (
     "COMPILER", "GRUCODE", "OPT_FLAGS", "CFLAGS", "EXTRA_CFLAGS", "CPPFLAGS",
@@ -91,7 +95,7 @@ def _prune_old_temps(max_age_s=7200, max_keep=4):
     tmp_root = pathlib.Path("/tmp")
     dirs = []
     for p in tmp_root.glob("mev-*"):
-        if not p.is_dir() or p.is_symlink():
+        if not p.is_dir() or p.is_symlink() or p.name == "mev-stress-cache":
             continue
         try:
             rp = p.resolve()
@@ -1139,14 +1143,121 @@ def _variant_rom_bank():
     return avail, non_rr, bob_map, rr_map
 
 
+def _stress_cache_dir():
+    return pathlib.Path(os.environ.get("MEV_STRESS_CACHE", "/tmp/mev-stress-cache"))
+
+
+def _prune_stress_cache(cache_root, max_entries=96, stale_tmp_s=1800):
+    if not cache_root.is_dir():
+        return
+    now = time.time()
+    entries = []
+    for p in cache_root.iterdir():
+        if not p.is_dir():
+            continue
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            continue
+        if p.name.startswith(".tmp-"):
+            if now - mt > stale_tmp_s:
+                shutil.rmtree(p, ignore_errors=True)
+            continue
+        entries.append((mt, p))
+    if len(entries) > max_entries:
+        entries.sort(key=lambda x: x[0], reverse=True)
+        for _, p in entries[max_entries:]:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def _file_sha256_cached(path):
+    p = pathlib.Path(path)
+    st = p.stat()
+    sig = (str(p), st.st_size, st.st_mtime_ns)
+    with _ROM_SHA_LOCK:
+        hit = _ROM_SHA_CACHE.get(sig)
+    if hit is not None:
+        return hit
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    dig = h.hexdigest()
+    with _ROM_SHA_LOCK:
+        if len(_ROM_SHA_CACHE) >= 64:
+            _ROM_SHA_CACHE.clear()
+        _ROM_SHA_CACHE[sig] = dig
+    return dig
+
+
+def _stress_cache_ready(entry_dir, frames):
+    if not entry_dir.is_dir():
+        return False
+    for fn in ("result.json", "frames.jsonl", "obs.bin", "audio.bin", "video.bin.z"):
+        if not (entry_dir / fn).is_file():
+            return False
+    try:
+        res = json.loads((entry_dir / "result.json").read_text())
+        return res.get("status") == "completed" and int(res.get("frames", 0)) == frames
+    except (OSError, ValueError):
+        return False
+
+
+def _run_one_n64_cached(rom, label, replay_path, frames, iargs, cache_root, fallback_dir=None):
+    """Run n64run for a deterministic reference ROM with persistent disk caching.
+
+    Returns `(run_dir, cache_hit)` where `run_dir` contains completed `result.json`,
+    `frames.jsonl`, `obs.bin`, `audio.bin`, and compressed `video.bin.z`.
+    """
+    cache_root.mkdir(parents=True, exist_ok=True)
+    rom_sha = _file_sha256_cached(rom)[:12]
+    rep_sha = _file_sha256_cached(replay_path)[:12]
+    iargs_h = hashlib.sha256(json.dumps(list(iargs or [])).encode()).hexdigest()[:6]
+    key = f"{rom_sha}-{rep_sha}-f{frames}-{iargs_h}"
+    entry_dir = cache_root / key
+    if _stress_cache_ready(entry_dir, frames):
+        try:
+            os.utime(entry_dir, None)
+        except OSError:
+            pass
+        return entry_dir, True
+
+    tmp_dir = cache_root / f".tmp-{key}-{os.getpid()}-{threading.get_ident()}"
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    _run_one_n64(rom, label, replay_path, tmp_dir, frames, iargs)
+    try:
+        res = json.loads((tmp_dir / "result.json").read_text()) if (tmp_dir / "result.json").is_file() else {}
+        ok = res.get("status") == "completed" and int(res.get("frames", 0)) == frames
+        if ok and (tmp_dir / "video.bin").is_file():
+            (tmp_dir / "video.bin.z").write_bytes(zlib.compress((tmp_dir / "video.bin").read_bytes(), 1))
+            (tmp_dir / "video.bin").unlink(missing_ok=True)
+            try:
+                os.rename(tmp_dir, entry_dir)
+                return entry_dir, False
+            except OSError:
+                # Another worker populated the exact same key concurrently.
+                if _stress_cache_ready(entry_dir, frames):
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return entry_dir, True
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                return entry_dir, False
+    except OSError:
+        pass
+    if fallback_dir is not None:
+        shutil.rmtree(fallback_dir, ignore_errors=True)
+        fallback_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp_dir), str(fallback_dir))
+        return fallback_dir, False
+    return tmp_dir, False
+
+
 def _materialize_variant_rom(vid, scratch_dir):
-    import zlib
     vrom_dir = scratch_dir / "_vroms"
     vrom_dir.mkdir(parents=True, exist_ok=True)
     dst = vrom_dir / f"{vid}.z64"
     if not dst.is_file():
         raw = zlib.decompress((CACHE / "variants" / f"{vid}.z64.z").read_bytes())
-        tmp = vrom_dir / f".{vid}.{os.getpid()}.z64"
+        tmp = vrom_dir / f".{vid}.{os.getpid()}.{threading.get_ident()}.z64"
         tmp.write_bytes(raw)
         os.replace(tmp, dst)
     idle_p = CACHE / "variants" / f"{vid}.idle.json"
@@ -1241,9 +1352,8 @@ def _detect_preferred_variants(rom, cfg, c_iargs, scratch_dir):
     return preferred
 
 
-def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None, rpath=None, scratch_dir=None, preferred_variants=None):
+def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None, rpath=None, scratch_dir=None, preferred_variants=None, preserve_base=False, stress_cache=None, pref_lock=None, vid_threads=None):
     """Compare candidate run in cand_dir against baseline.z64 and accepted visual variant ROMs."""
-    import zlib
     sys.path.insert(0, "/opt/mario-eval")
     from grader.grade import compare_audio, compare_obs, compare_video, load_run, metrics
 
@@ -1329,7 +1439,7 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     ref_vid_z = base_dir / "video.bin.z"
     if not ref_vid_z.is_file():
         ref_vid_z.write_bytes(zlib.compress((base_dir / "video.bin").read_bytes(), 1))
-    vd = compare_video(base_dir, {}, cand["video_path"], ref["rows"], cand["rows"], cfg)
+    vd = compare_video(base_dir, {}, cand["video_path"], ref["rows"], cand["rows"], cfg, max_threads=vid_threads)
     strict_orig_vid = bool(vd.get("pass"))
     avail, non_rr, _bob_map, _rr_map = _variant_rom_bank()
 
@@ -1344,8 +1454,14 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
                     return non_rr.get(k, k)
                 return k
 
+            if pref_lock is not None:
+                with pref_lock:
+                    pref_snap = list(preferred_variants or [])
+            else:
+                pref_snap = list(preferred_variants or [])
+
             tier1 = []
-            for k in (preferred_variants or []):
+            for k in pref_snap:
                 ev = _eff_vid(k)
                 if ev and ev in avail and ev not in tier1:
                     tier1.append(ev)
@@ -1358,17 +1474,27 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
 
             def _eval_one_vrom(vid):
                 vrom_p, v_iargs = _materialize_variant_rom(vid, scratch_dir)
-                vdir = scratch_dir / f"vrun-{label}-{vid}"
-                _run_one_n64(vrom_p, f"{label}-{vid}", rpath, vdir, frames, v_iargs)
+                cached_v = False
+                if stress_cache is not None:
+                    vdir, _ = _run_one_n64_cached(
+                        vrom_p, f"{label}-{vid}", rpath, frames, v_iargs, stress_cache,
+                        fallback_dir=scratch_dir / f"vrun-fail-{label}-{vid}",
+                    )
+                    cached_v = (vdir.parent == stress_cache)
+                else:
+                    vdir = scratch_dir / f"vrun-{label}-{vid}"
+                    _run_one_n64(vrom_p, f"{label}-{vid}", rpath, vdir, frames, v_iargs)
                 try:
                     vres = json.loads((vdir / "result.json").read_text()) if (vdir / "result.json").is_file() else {}
                     if vres.get("status") != "completed" or int(vres.get("frames", 0)) != frames:
                         return None
                     vrun = load_run(vdir)
-                    (vdir / "video.bin.z").write_bytes(zlib.compress((vdir / "video.bin").read_bytes(), 1))
-                    return compare_video(vdir, {}, cand["video_path"], vrun["rows"], cand["rows"], cfg, max_threads=2)
+                    if not (vdir / "video.bin.z").is_file():
+                        (vdir / "video.bin.z").write_bytes(zlib.compress((vdir / "video.bin").read_bytes(), 1))
+                    return compare_video(vdir, {}, cand["video_path"], vrun["rows"], cand["rows"], cfg, max_threads=vid_threads or 2)
                 finally:
-                    shutil.rmtree(vdir, ignore_errors=True)
+                    if not cached_v:
+                        shutil.rmtree(vdir, ignore_errors=True)
 
             best_vd = vd
             matched_v = None
@@ -1398,10 +1524,16 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
                             matched_v = vid
 
             if matched_v is not None and isinstance(preferred_variants, list):
-                front = [k for k in preferred_variants if _eff_vid(k) == matched_v]
-                if front:
-                    rest = [k for k in preferred_variants if k not in front]
-                    preferred_variants[:] = front + rest
+                def _promote():
+                    front = [k for k in preferred_variants if _eff_vid(k) == matched_v]
+                    if front:
+                        rest = [k for k in preferred_variants if k not in front]
+                        preferred_variants[:] = front + rest
+                if pref_lock is not None:
+                    with pref_lock:
+                        _promote()
+                else:
+                    _promote()
             vd = best_vd
         ssim = float(vd.get("ssim_score", 0.0))
         vd_ok = bool(vd.get("pass"))
@@ -1412,7 +1544,8 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     au = compare_audio(ref["audio"], cand["audio"], ref["rows"], cand["rows"], cfg)
     au_ok = bool(au.get("pass"))
 
-    for d in (cand_dir, base_dir):
+    cleanup_dirs = (cand_dir,) if preserve_base else (cand_dir, base_dir)
+    for d in cleanup_dirs:
         for fn in ("video.bin", "video.bin.z", "obs.bin", "audio.bin"):
             (d / fn).unlink(missing_ok=True)
 
@@ -1470,16 +1603,19 @@ def diff_replay(args):
     c_iargs = idle_args(cfg)
     b_iargs = _baseline_idle_args()
     out = pathlib.Path(tempfile.mkdtemp(prefix="mev-diff-"))
+    scache = _stress_cache_dir()
+    _prune_stress_cache(scache)
     try:
         preferred = _detect_preferred_variants(rom, cfg, c_iargs, out)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             fc = pool.submit(_run_one_n64, rom, "cand", rpath, out / "cand", frames, c_iargs)
-            fb = pool.submit(_run_one_n64, base_rom, "baseline", rpath, out / "base", frames, b_iargs)
+            fb = pool.submit(_run_one_n64_cached, base_rom, "baseline", rpath, frames, b_iargs, scache, out / "base-fail")
             fc.result()
-            fb.result()
+            base_dir, _ = fb.result()
         ev = _eval_differential_pair(
-            rpath.name, out / "cand", out / "base", frames, cfg,
+            rpath.name, out / "cand", base_dir, frames, cfg,
             elf_sym=elf_sym, rpath=rpath, scratch_dir=out, preferred_variants=preferred,
+            preserve_base=(base_dir.parent == scache), stress_cache=scache,
         )
     finally:
         shutil.rmtree(out, ignore_errors=True)
@@ -1580,26 +1716,55 @@ def stress(args):
         rpath.write_text("\n".join(lines) + "\n")
         items.append((wid, rpath))
 
+    scache = _stress_cache_dir()
+    if has_base:
+        _prune_stress_cache(scache)
     try:
         preferred = _detect_preferred_variants(rom, cfg, c_iargs, out) if has_base else []
-        jobs = min(len(items) * (2 if has_base else 1), max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 8)))
+        max_jobs = max(1, int(os.environ.get("MEV_JOBS") or os.cpu_count() or 8))
+        jobs = min(len(items) * (2 if has_base else 1), max_jobs)
+        base_dirs = {}
+        cache_hits = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-            futs = {}
+            cfuts = {}
+            bfuts = {}
             for wid, rpath in items:
-                futs[("c", wid)] = pool.submit(_run_one_n64, rom, wid, rpath, out / wid / "cand", frames, c_iargs)
+                cfuts[wid] = pool.submit(_run_one_n64, rom, wid, rpath, out / wid / "cand", frames, c_iargs)
                 if has_base:
-                    futs[("b", wid)] = pool.submit(_run_one_n64, base_rom, f"base-{wid}", rpath, out / wid / "base", frames, b_iargs)
-            for f in futs.values():
+                    bfuts[wid] = pool.submit(
+                        _run_one_n64_cached, base_rom, f"base-{wid}", rpath, frames, b_iargs,
+                        scache, out / wid / "base-fail",
+                    )
+            for wid, f in cfuts.items():
                 f.result()
+            for wid, f in bfuts.items():
+                bdir, hit = f.result()
+                base_dirs[wid] = bdir
+                if hit:
+                    cache_hits += 1
 
         ok = True
-        print(f"Differential button-mash stress test (seed={args.seed}, {frames} frames across {len(items)} courses, variant-matched <=0.35% video gate):")
-        for wid, rpath in items:
-            if has_base:
-                ev = _eval_differential_pair(
-                    wid, out / wid / "cand", out / wid / "base", frames, cfg,
-                    elf_sym=elf_sym, rpath=rpath, scratch_dir=out, preferred_variants=preferred,
-                )
+        lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0010))
+        cache_note = f", cached baseline {cache_hits}/{len(items)}" if has_base else ""
+        print(f"Differential button-mash stress test (seed={args.seed}, {frames} frames across {len(items)} courses, variant-matched <={lim_pct:.2f}% video gate{cache_note}):")
+        if has_base:
+            eval_jobs = min(len(items), max_jobs)
+            pref_lock = threading.Lock()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, eval_jobs)) as epool:
+                efuts = {
+                    wid: epool.submit(
+                        _eval_differential_pair,
+                        wid, out / wid / "cand", base_dirs[wid], frames, cfg,
+                        elf_sym=elf_sym, rpath=rpath, scratch_dir=out,
+                        preferred_variants=preferred,
+                        preserve_base=(base_dirs[wid].parent == scache),
+                        stress_cache=scache, pref_lock=pref_lock, vid_threads=2,
+                    )
+                    for wid, rpath in items
+                }
+                evs = {wid: efuts[wid].result() for wid, _ in items}
+            for wid, _ in items:
+                ev = evs[wid]
                 if not ev["pass"]:
                     ok = False
                 tag = "PASS" if ev["pass"] else "FAIL"
@@ -1610,7 +1775,8 @@ def stress(args):
                     print(f"  [{tag}] {wid:8s} {ev['base_ms']:6.2f}->{ev['cand_ms']:6.2f}ms ({ev['speedup']:5.2f}x)"
                           f"  ram={ev['max_ram_kib']:4.0f}KiB  oob={ev['oob']}  rdram_coh={ev['rdram_coh']}"
                           f"  vid={ev['vid_pct']:5.3f}%  ssim={ev['ssim']:.4f}{fail_s}")
-            else:
+        else:
+            for wid, _ in items:
                 res = json.loads((out / wid / "cand" / "result.json").read_text())
                 good = (res.get("status") == "completed" and int(res.get("oob_rdram_accesses", 0)) == 0)
                 if not good:

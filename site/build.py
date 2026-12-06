@@ -1954,7 +1954,7 @@ def build_index(out, board, sm64_rows, post_items, clips):
 input on {board["routes"]} routes: the {board["public"]} public courses the agent can test, plus {board["private"]}
 private routes it never sees (other courses and seeded button mashing). A frame costs as much as the busiest of the
 console's four units, which run in parallel: <code>max(CPU, RSP, RDP, RDRAM bus)</code>. See
-<a href="{BASE}/blog/mario-eval-v6-2/">Mario Eval v6.2</a>,
+<a href="{BASE}/blog/mario-eval-v6-2/">Mario Eval v6.2&ndash;v6.3</a>,
 <a href="{BASE}/blog/mario-eval-v6/">v6.0</a>,
 <a href="{BASE}/blog/mario-eval-v5/">v5.0</a>,
 <a href="{BASE}/blog/what-the-emulator-measures/">What the emulator measures</a>, and
