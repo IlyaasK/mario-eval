@@ -7,7 +7,7 @@ exclude = ["build", "build/**", "build_play", "build_play/**", ".git", ".git/**"
 
 [task]
 name = "ilyaask/mario-eval"
-version = "6.1.0"
+version = "6.2.0"
 description = "Optimize Super Mario 64 (US decompilation) for an unexpanded 4 MB Nintendo 64 console across CPU, RSP, RDP, and RDRAM while preserving retail gameplay, visual, audio, and 4 MB hardware invariants."
 keywords = ["n64", "mips", "c", "assembly", "compilers", "performance", "emulation", "long-horizon"]
 

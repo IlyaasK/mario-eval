@@ -322,17 +322,28 @@ def call_grader(argv, skip_build=False, replay_text=None, exit_on_done=True):
         conn.close()
 
 
-SUBMISSIONS_LOG = pathlib.Path("/task/.mev-submissions.jsonl")
+SUBMISSIONS_LOG = GAME / ".git" / "mev-submissions.jsonl"
+LEGACY_SUBMISSIONS_LOG = pathlib.Path("/task/.mev-submissions.jsonl")
 WINNER_REF = "refs/mev/winner"
+
+
+def _submissions_log_path():
+    if SUBMISSIONS_LOG.parent.is_dir() and os.access(SUBMISSIONS_LOG.parent, os.W_OK):
+        return SUBMISSIONS_LOG
+    return pathlib.Path("/tmp/mev-submissions.jsonl")
 
 
 def _load_submissions():
     rows = []
-    if SUBMISSIONS_LOG.is_file():
-        for line in SUBMISSIONS_LOG.read_text(encoding="utf-8", errors="replace").splitlines():
+    seen = set()
+    for p in (LEGACY_SUBMISSIONS_LOG, SUBMISSIONS_LOG, pathlib.Path("/tmp/mev-submissions.jsonl")):
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
             s = line.strip()
-            if not s:
+            if not s or s in seen:
                 continue
+            seen.add(s)
             try:
                 rows.append(json.loads(s))
             except Exception:
@@ -402,8 +413,9 @@ def cmd_submit(message=None, force=False, fast=False):
         "message": message or "",
         "is_winner": becomes_winner,
     }
-    SUBMISSIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with SUBMISSIONS_LOG.open("a", encoding="utf-8") as fh:
+    log_path = _submissions_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec) + "\n")
 
     if becomes_winner:

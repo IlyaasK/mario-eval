@@ -100,6 +100,8 @@ struct Runner : ares::Platform {
 
   u64 playField = 0, videoFields = 0, videoChanges = 0;
   u64 videoHash = 0;
+  double playFinalNonblackFrac = 0.0;
+  u32 playFinalUniqueRgb555 = 0;
   std::string line;
   u64 frame = 0;         // logical frames completed
   u64 isvUnauthorizedWrites = 0;
@@ -152,12 +154,27 @@ struct Runner : ares::Platform {
   auto video(ares::Node::Video::Screen, const u32* data, u32 pitch, u32 width, u32 height) -> void override {
     if(!opt.playFields || !N64::vi.active() || !width || !height) return;
     u64 hash = 14695981039346656037ull;
+    u64 nonblack = 0;
+    u64 seen[512] = {};
+    u32 unique = 0;
     for(u32 y = 0; y < height; y++) {
       auto* row = reinterpret_cast<const u32*>(reinterpret_cast<const u8*>(data) + y * pitch);
-      for(u32 x = 0; x < width; x++) hash = (hash ^ row[x]) * 1099511628211ull;
+      for(u32 x = 0; x < width; x++) {
+        u32 px = row[x];
+        hash = (hash ^ px) * 1099511628211ull;
+        u32 r5 = (px >> 19) & 31u;
+        u32 g5 = (px >> 11) & 31u;
+        u32 b5 = (px >> 3) & 31u;
+        u32 key = (r5 << 10) | (g5 << 5) | b5;
+        if(key != 0) nonblack++;
+        u64 bit = 1ull << (key & 63u);
+        if(!(seen[key >> 6] & bit)) { seen[key >> 6] |= bit; unique++; }
+      }
     }
     if(videoFields++ && hash != videoHash) videoChanges++;
     videoHash = hash;
+    playFinalNonblackFrac = static_cast<double>(nonblack) / static_cast<double>(static_cast<u64>(width) * height);
+    playFinalUniqueRgb555 = unique;
   }
 
   auto log(ares::Node::Debugger::Tracer::Tracer node, string_view message) -> void override {
@@ -353,6 +370,9 @@ struct Runner : ares::Platform {
       r << ",\"play_video_fields\":" << videoFields
         << ",\"play_video_changes\":" << videoChanges
         << ",\"play_rsp_aud_cycles\":" << N64::rsp.profile.audCycles
+        << ",\"play_rdp_triangles\":" << N64::rdp.profile.triangles
+        << ",\"play_final_nonblack_frac\":" << playFinalNonblackFrac
+        << ",\"play_final_unique_rgb555\":" << playFinalUniqueRgb555
         << ",\"play_final_video_hash\":\"" << std::hex << videoHash << std::dec << "\"";
     }
     r << ",\"footprint_bytes\":" << fp.lines() * 16

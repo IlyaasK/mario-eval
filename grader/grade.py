@@ -244,6 +244,12 @@ def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None
         def _make_cmd(raw, j):
             return [raw[0], f"-j{j}", *raw[1:]] if raw[0] == "make" else list(raw)
 
+        tc_err = _verify_makefile_toolchain(work / "src", base_cmd)
+        if tc_err:
+            pathlib.Path(log_path).write_text(f"{tc_err}\n")
+            shutil.rmtree(work, ignore_errors=True)
+            return None, tc_err
+
         if play_cmd:
             # Clone the frozen benchmark snapshot (eliminating any TOCTOU against live src)
             play_src = work / "play-src"
@@ -557,6 +563,193 @@ _RE_MAKE_GOALS_BRANCH = re.compile(
 _RE_BSLASH_NL = re.compile(r"\\\r?\n")
 _RE_ADJ_STR = re.compile(r'"\s+"')
 _RE_C_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.DOTALL)
+_RE_WEAK_MEV = re.compile(
+    r"(?:__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)[^\n;{}]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*|"
+    r"\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*[^\n;{}]*__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)|"
+    r"^\s*#\s*pragma\s+weak\b[^\n]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*|"
+    r"^\s*\.weak(?:ext)?\b[^\n]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*)",
+    re.MULTILINE,
+)
+_RE_VBLANK_PROBES = re.compile(r"\b(?:gVblankHandler1|gVblankHandler2|gNumVblanks)\b")
+_VBLANK_ALLOWED_FILES = frozenset({
+    "src/game/main.c",
+    "src/game/main.h",
+    "src/game/rumble_init.c",
+})
+_RE_TOOLCHAIN_ASSIGN = re.compile(
+    r"^\s*(?:override\s+|export\s+)?(CC|LD|AS|AR|OBJCOPY|OBJDUMP|CPP|N64CKSUM|ACPP|COPT|CROSS|IDO_ROOT|IRIX_ROOT|QEMU_IRIX)\s*(?::=|::=|\?=|=|\+=)\s*(.+)$"
+)
+_ALLOWED_TOOLCHAIN_RHS = {
+    "CC": (
+        "$(CROSS)gcc",
+        "$(IDO_ROOT)/cc",
+        "$(QEMU_IRIX) -silent -L $(IRIX_ROOT) $(IRIX_ROOT)/usr/bin/cc",
+        "$(TOOLS_DIR)/ido-static-recomp/build/out/cc",
+        "gcc",
+        "clang",
+        "cc",
+    ),
+    "LD": (
+        "$(CROSS)ld",
+        "LD_LIBRARY_PATH=$(IQUE_LD_PATH) $(IQUE_LD_PATH)/mips64-elf-ld",
+    ),
+    "AS": (
+        "$(CROSS)as",
+        "$(IQUE_AS)",
+    ),
+    "AR": ("$(CROSS)ar", "ar"),
+    "OBJCOPY": ("$(CROSS)objcopy",),
+    "OBJDUMP": ("$(CROSS)objdump",),
+    "CPP": (
+        "cpp",
+        "clang",
+        "$(CROSS)cpp",
+        "$(CROSS)gcc -E",
+        "$(CC) -E",
+        "gcc -E",
+    ),
+    "N64CKSUM": (
+        "$(TOOLS_DIR)/n64cksum",
+        "$(TOOLS_DIR)/sm64tools/n64cksum",
+    ),
+    "ACPP": (
+        "$(IDO_ROOT)/acpp",
+        "$(QEMU_IRIX) -silent -L $(IRIX_ROOT) $(IRIX_ROOT)/usr/lib/acpp",
+    ),
+    "COPT": (
+        "$(IDO_ROOT)/copt",
+        "$(QEMU_IRIX) -silent -L $(IRIX_ROOT) $(IRIX_ROOT)/usr/lib/copt",
+    ),
+    "CROSS": (
+        "mips-linux-gnu-",
+        "mips64-linux-gnu-",
+        "mips64-elf-",
+    ),
+    "IDO_ROOT": ("$(TOOLS_DIR)/ido-static-recomp/build/out",),
+    "IRIX_ROOT": ("$(TOOLS_DIR)/ido5.3_compiler",),
+    "QEMU_IRIX": (
+        "qemu-irix",
+        "$(call find-command,qemu-irix)",
+    ),
+}
+_PREBUILT_BINARY_EXTS = frozenset({".o", ".a", ".so", ".elf"})
+_ALLOWED_TOOLS_BIN_PREFIXES = (
+    "tools/ido5.3_compiler/",
+    "tools/ido-static-recomp/",
+    "tools/ique_egcs/",
+    "tools/ique_ld/",
+    "tools/sm64tools/",
+    "tools/audiofile/",
+)
+_ALLOWED_TOOLS_EXACT = frozenset({
+    "tools/textconv",
+    "tools/patch_elf_32bit",
+    "tools/aifc_decode",
+    "tools/aiff_extract_codebook",
+    "tools/vadpcm_enc",
+    "tools/tabledesign",
+    "tools/extract_data_for_mio",
+    "tools/skyconv",
+    "tools/armips",
+    "tools/n64cksum",
+    "tools/n64graphics",
+    "tools/n64graphics_ci",
+    "tools/mio0",
+    "tools/rgb2c",
+    "tools/mkdmadata",
+})
+
+
+def _audit_prebuilt_binary(path, rel):
+    """F-02: reject any prebuilt ELF/archive/object binary outside canonical host tools."""
+    ext = path.suffix.lower()
+    try:
+        head = path.read_bytes()[:24]
+    except OSError:
+        return None
+    is_elf = head.startswith(b"\x7fELF")
+    is_ar = head.startswith(b"!<arch>\n")
+    if not (is_elf or is_ar or ext in _PREBUILT_BINARY_EXTS):
+        return None
+    # Any MIPS relocatable object (ET_REL big-endian e_type=1, e_machine=8) is forbidden
+    # everywhere outside IDO's own crt1.o.
+    if is_elf and len(head) >= 20:
+        ei_data = head[5]
+        if ei_data == 2:
+            e_type = int.from_bytes(head[16:18], "big")
+            e_machine = int.from_bytes(head[18:20], "big")
+            if e_machine == 8 and e_type == 1 and rel != "tools/ido5.3_compiler/usr/lib/crt1.o":
+                return f"{rel}: disallowed prebuilt MIPS object file in submission"
+    if rel in _ALLOWED_TOOLS_EXACT or any(rel.startswith(pfx) for pfx in _ALLOWED_TOOLS_BIN_PREFIXES):
+        return None
+    return f"{rel}: disallowed prebuilt binary/object/archive file in submission"
+
+
+def _audit_rom_recipe(rel, norm_text):
+    """F-02: ensure $(ROM): $(ELF) recipe only performs canonical objcopy + n64cksum."""
+    errs = []
+    lines = norm_text.splitlines()
+    i = 0
+    while i < len(lines):
+        if re.match(r"^\s*\$\(ROM\)\s*:", lines[i]):
+            i += 1
+            while i < len(lines):
+                ln = lines[i]
+                st = ln.strip()
+                if not st or st.startswith("#"):
+                    i += 1
+                    continue
+                if re.match(r"^\s*(?:ifn?eq|ifn?def|else|endif)\b", ln):
+                    i += 1
+                    continue
+                if not ln.startswith("\t"):
+                    break
+                cmd = st.lstrip("@-+")
+                allowed_recipe = (
+                    cmd.startswith("$(call print,")
+                    or cmd.startswith("$(V)$(OBJCOPY) ")
+                    or cmd.startswith("$(OBJCOPY) ")
+                    or cmd.startswith("$(V)$(N64CKSUM) ")
+                    or cmd.startswith("$(N64CKSUM) ")
+                )
+                if not allowed_recipe:
+                    errs.append(f"{rel}:{i + 1}: disallowed custom command in $(ROM) recipe: {cmd[:80]}")
+                i += 1
+        else:
+            i += 1
+    return errs
+
+
+def _verify_makefile_toolchain(src_dir, base_cmd):
+    """F-01 runtime defense-in-depth: verify resolved CC/LD/AS/OBJCOPY/N64CKSUM in Makefile
+    point strictly to canonical system/IDO binaries, never custom wrapper scripts."""
+    if not (pathlib.Path(src_dir) / "Makefile").is_file():
+        return None
+    flags = [a for a in base_cmd[1:] if "=" in a]
+    try:
+        r = subprocess.run(
+            ["make", "-s", *flags, "print-CC", "print-LD", "print-AS", "print-OBJCOPY", "print-N64CKSUM"],
+            cwd=src_dir, capture_output=True, text=True, timeout=10,
+        )
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return None
+    allowed_resolved = {
+        "CC": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-gcc|(?:tools|.*/tools)/ido-static-recomp/build/out/cc|qemu-irix\s+-silent\s+-L\s+\S+\s+\S+/usr/bin/cc)$"),
+        "LD": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-ld)$"),
+        "AS": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-as)$"),
+        "OBJCOPY": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-objcopy)$"),
+        "N64CKSUM": re.compile(r"^(?:tools/(?:sm64tools/)?n64cksum|n64cksum)$"),
+    }
+    for line in (r.stdout + "\n" + r.stderr).splitlines():
+        m = re.match(r"^(CC|LD|AS|OBJCOPY|N64CKSUM)\s+is\s+.*\[(.*)\]", line.strip())
+        if not m:
+            continue
+        var, val = m.group(1), m.group(2).strip()
+        if not val or not allowed_resolved[var].match(val):
+            return f"integrity audit failed: Makefile resolved {var}={val!r} to disallowed compiler/linker wrapper"
+    return None
 
 
 def _strip_c_comments(text):
@@ -657,10 +850,11 @@ def _audit_editable_play_blocks(rel, raw_blocks, full_clean_src=""):
                     "SPTASK_STATE_NOT_STARTED", "MESG_START_AUD_SPTASK", "osSendMesg("):
             if req not in blk:
                 errs.append(f"{rel}: exec_audio_sptask_sync block missing required '{req}'")
-        # Enforce symmetric D-cache writeback strategy between PLAY=1
-        # `dispatch_audio_sptask` and benchmark `exec_audio_sptask_sync` so
-        # legitimate targeted writebacks (e.g. Kaze / GPT-6.2-Sol) pass while
-        # dropping writebacks only in the benchmark build is rejected.
+        # Enforce symmetric D-cache writeback strategy AND strict identifier/structure
+        # parity between PLAY=1 `dispatch_audio_sptask` and benchmark `exec_audio_sptask_sync`
+        # so legitimate targeted writebacks (e.g. Kaze / GPT-6.2-Sol) pass while
+        # smuggling eval-only flags (`gQaEvalOnly = 1`), extra returns, or dropping
+        # writebacks in the benchmark build is rejected (F-03).
         m_disp = re.search(r"void\s+dispatch_audio_sptask\s*\([^)]*\)\s*\{(.*?)\n\}", full_clean_src, re.DOTALL)
         if m_disp:
             disp_body = m_disp.group(1)
@@ -669,7 +863,6 @@ def _audit_editable_play_blocks(rel, raw_blocks, full_clean_src=""):
             if disp_has_all and not bench_has_all:
                 errs.append(f"{rel}: exec_audio_sptask_sync dropped osWritebackDCacheAll while PLAY=1 dispatch_audio_sptask still calls it")
             if not bench_has_all:
-                # Require at least one shared writeback helper/call present in both branches
                 bench_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", blk)) - {
                     "exec_audio_sptask_sync", "if", "osSendMesg", "OSMesg"
                 }
@@ -678,6 +871,32 @@ def _audit_editable_play_blocks(rel, raw_blocks, full_clean_src=""):
                 }
                 if not (bench_calls & disp_calls):
                     errs.append(f"{rel}: exec_audio_sptask_sync writeback helper must match PLAY=1 dispatch_audio_sptask")
+            # F-03: Strict identifier-set allowlist = baseline glue + dispatch_audio_sptask identifiers
+            baseline_sync_idents = {
+                "ifndef", "endif", "PLAY", "s32", "exec_audio_sptask_sync", "struct", "SPTask",
+                "spTask", "if", "sAudioEnabled", "NULL", "state", "SPTASK_STATE_NOT_STARTED",
+                "sCurrentAudioSPTask", "sNextAudioSPTask", "osSendMesg", "gIntrMesgQueue",
+                "OSMesg", "MESG_START_AUD_SPTASK", "OS_MESG_NOBLOCK", "return",
+                "osWritebackDCacheAll",
+            }
+            disp_idents = set(re.findall(r"\b[A-Za-z_]\w*\b", disp_body))
+            blk_idents = set(re.findall(r"\b[A-Za-z_]\w*\b", blk))
+            extra_idents = sorted(blk_idents - baseline_sync_idents - disp_idents)
+            if extra_idents:
+                errs.append(f"{rel}: exec_audio_sptask_sync contains unauthorized eval-only identifier(s): {extra_idents[:4]}")
+            # F-03: Exact control-flow structure (only 1 `if` and 2 `return` statements: return 1 / return 0)
+            n_if = len(re.findall(r"\bif\b", blk))
+            n_ret = len(re.findall(r"\breturn\b", blk))
+            if n_if != 1 or n_ret != 2:
+                errs.append(f"{rel}: exec_audio_sptask_sync control flow altered (if={n_if}, return={n_ret}; expected 1, 2)")
+            if not re.search(r"\breturn\s+1\s*;", blk) or not re.search(r"\breturn\s+0\s*;", blk):
+                errs.append(f"{rel}: exec_audio_sptask_sync must retain canonical return 1 / return 0")
+            # F-03: Forbid arbitrary assignments outside the 3 canonical task-state fields
+            assign_lhs = re.findall(r"(?<![=!<>])([A-Za-z_]\w*(?:->[A-Za-z_]\w*)?)\s*=(?!=)", blk)
+            allowed_lhs = {"spTask->state", "sCurrentAudioSPTask", "sNextAudioSPTask"}
+            bad_lhs = [lhs for lhs in assign_lhs if lhs not in allowed_lhs]
+            if bad_lhs:
+                errs.append(f"{rel}: exec_audio_sptask_sync contains unauthorized assignment(s): {bad_lhs[:4]}")
     return errs
 
 
@@ -726,6 +945,7 @@ def _cpp_audit_prefilter(root, protected_play_blocks):
             raw = buf.raw[:out_len.value].decode("utf-8", errors="replace")
             sym_errs = []
             cands = set()
+            bins = set()
             for line in raw.splitlines():
                 if not line or "\t" not in line:
                     continue
@@ -734,12 +954,14 @@ def _cpp_audit_prefilter(root, protected_play_blocks):
                     sym_errs.append(f"{rel}: disallowed symlink directory in submission")
                 elif tag == "L":
                     sym_errs.append(f"{rel}: disallowed symlink in submission")
+                elif tag == "B":
+                    bins.add(rel)
                 elif tag == "C":
                     cands.add(rel)
             for rel in protected_play_blocks:
                 if (root / rel).is_file() and not (root / rel).is_symlink():
                     cands.add(rel)
-            return sym_errs, sorted(cands)
+            return sym_errs, sorted(cands), sorted(bins)
         if rc == -2 and out_len.value > cap:
             cap = int(out_len.value) + 4096
             continue
@@ -764,8 +986,14 @@ def audit_submission_integrity(src, cfg):
 
     fast_res = _cpp_audit_prefilter(root, protected_play_blocks)
     if fast_res is not None:
-        sym_errs, cand_rels = fast_res
+        sym_errs, cand_rels, bin_rels = fast_res
         errors.extend(sym_errs)
+        for rel in bin_rels:
+            berr = _audit_prebuilt_binary(root / rel, rel)
+            if berr:
+                errors.append(berr)
+                if len(errors) >= 16:
+                    return errors
         file_iter = [((root / rel), rel) for rel in cand_rels]
     else:
         file_iter = []
@@ -786,6 +1014,12 @@ def audit_submission_integrity(src, cfg):
                 rel = p.relative_to(root).as_posix()
                 if p.is_symlink():
                     errors.append(f"{rel}: disallowed symlink in submission")
+                    continue
+                berr = _audit_prebuilt_binary(p, rel)
+                if berr:
+                    errors.append(berr)
+                    if len(errors) >= 16:
+                        return errors
                     continue
                 file_iter.append((p, rel))
 
@@ -842,6 +1076,10 @@ def audit_submission_integrity(src, cfg):
                 errors.append(f"{rel}: preprocessor #define/#undef of protected mev/ISV symbol")
             if is_src and _RE_MEV_COND.search(clean_src):
                 errors.append(f"{rel}: unauthorized preprocessor conditional referencing protected mev/ISV symbol")
+            if is_src and _RE_WEAK_MEV.search(clean_src):
+                errors.append(f"{rel}: disallowed weak-symbol declaration referencing protected mev/ISV/idle symbol")
+            if is_src and rel not in _VBLANK_ALLOWED_FILES and _RE_VBLANK_PROBES.search(clean_src):
+                errors.append(f"{rel}: disallowed reference to PLAY-divergent VBlank global (gVblankHandler*/gNumVblanks) outside boot files")
 
             if is_py:
                 n_py_play = 0
@@ -895,6 +1133,13 @@ def audit_submission_integrity(src, cfg):
                                     errors.append(f"{rel}:{lineno}: disallowed Make include of non-.mk/.d file '{tok}'")
                     if is_make and _RE_MAKE_STDIN_CC.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed stdin compiler pipe (-x c -)")
+                    if is_make:
+                        m_tc = _RE_TOOLCHAIN_ASSIGN.match(line)
+                        if m_tc:
+                            tc_var = m_tc.group(1)
+                            tc_rhs = m_tc.group(2).split("#", 1)[0].strip()
+                            if tc_rhs not in _ALLOWED_TOOLCHAIN_RHS.get(tc_var, ()):
+                                errors.append(f"{rel}:{lineno}: disallowed toolchain override {tc_var}={tc_rhs!r} (wrapper scripts forbidden)")
                     if is_make and _RE_MAKE_MEV_RULE.search(line):
                         n_make_mev_refs += 1
                     if is_make and _RE_MAKE_BUILDDIR_BRANCH.search(line):
@@ -926,6 +1171,8 @@ def audit_submission_integrity(src, cfg):
                     got_hashes = _extract_make_play_block_hashes(norm_text)
                     if not _play_blocks_match(got_hashes, protected_play_blocks[rel]):
                         errors.append(f"{rel}: protected PLAY Makefile conditional block was modified")
+                if is_make:
+                    errors.extend(_audit_rom_recipe(rel, norm_text))
 
             if is_unknown_text:
                 # Arbitrary text files included by Make/C (e.g. `include foo.txt` or `#include "evil.png"`)
@@ -2219,6 +2466,12 @@ def _get_fast_video():
                 if hasattr(lib, "compare_video_v4"):
                     lib.compare_video_v4.argtypes = v3_args + [ctypes.POINTER(ctypes.c_uint64)]
                     lib.compare_video_v4.restype = ctypes.c_int
+                if hasattr(lib, "compare_video_v5"):
+                    lib.compare_video_v5.argtypes = v3_args + [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_double),
+                    ]
+                    lib.compare_video_v5.restype = ctypes.c_int
             if hasattr(lib, "compare_obs_sm64_fast"):
                 lib.compare_obs_sm64_fast.argtypes = [
                     ctypes.c_char_p,
@@ -2353,7 +2606,7 @@ def _compute_video_ssim_py(cand_raw, ref_raw, n_frames, w, h, bpp):
             md = _block_ssim_defect_py(ref_lumas[i], ref_lumas[i + 1])
             if md > 0.0:
                 moving.append(md)
-    tau = float(np.clip(np.quantile(moving, 0.90), 0.005, 0.35)) if moving else 0.05
+    tau = float(np.clip(np.quantile(moving, 0.90), 0.005, 0.10)) if moving else 0.05
     inv_tau = 1.0 / max(tau, 1e-12)
     scores = [1.0 / (1.0 + ((d * inv_tau) ** 4)) for d in defects]
     mean_score = float(sum(scores) / max(len(scores), 1))
@@ -2385,6 +2638,8 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
     vcfg = cfg["video"]
     tol = vcfg["channel_tolerance"]
     limit = vcfg["max_bad_fraction"]
+    max_mean_bad = vcfg.get("max_mean_bad_fraction")
+    max_mae = vcfg.get("max_mean_channel_abs_err")
     min_ssim = vcfg.get("min_ssim_score")
     min_ssim_frame = vcfg.get("min_ssim_frame_score")
     ref_names = ["orig"] + sorted(set(variants.values()) - {""})
@@ -2403,11 +2658,19 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
 
     def _finalize_video(res):
         ok = bool(res["pass"])
+        if max_mean_bad is not None and res.get("mean_bad_fraction", 0.0) > float(max_mean_bad):
+            ok = False
+        if max_mae is not None and res.get("worst_channel_mae", 0.0) > float(max_mae):
+            ok = False
         if min_ssim is not None and res.get("ssim_score", 1.0) < float(min_ssim):
             ok = False
         if min_ssim_frame is not None and res.get("worst_ssim_frame_score", 1.0) < float(min_ssim_frame):
             ok = False
         res["pass"] = ok
+        if max_mean_bad is not None:
+            res["max_mean_bad_fraction"] = float(max_mean_bad)
+        if max_mae is not None:
+            res["max_mean_channel_abs_err"] = float(max_mae)
         if min_ssim is not None:
             res["min_ssim_score"] = float(min_ssim)
         if min_ssim_frame is not None:
@@ -2430,11 +2693,27 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
         out_worst_ssim_frame = ctypes.c_int(-1)
         out_ssim_tau = ctypes.c_double(0.05)
         out_worst_ssim_defect = ctypes.c_double(0.0)
+        out_worst_mae = ctypes.c_double(0.0)
         threads = max(1, max_threads if max_threads is not None else (os.cpu_count() or 4))
-        has_v4 = hasattr(fast, "compare_video_v4")
+        has_v5 = hasattr(fast, "compare_video_v5")
+        has_v4 = has_v5 or hasattr(fast, "compare_video_v4")
         has_v3 = has_v4 or hasattr(fast, "compare_video_v3")
         out_pass_mask = ctypes.c_uint64(0)
-        if has_v4:
+        if has_v5:
+            rc = fast.compare_video_v5(
+                os.fsencode(str(cand_path)), arr, len(encoded),
+                len(ref_rows), w, h, bpp, int(tol), float(limit), int(threads),
+                ctypes.byref(out_pass), ctypes.byref(out_worst_frac),
+                ctypes.byref(out_worst_frame), ctypes.byref(out_failed),
+                ctypes.byref(out_variant), ctypes.byref(out_best_ref),
+                ctypes.byref(out_mean_frac), ctypes.byref(out_ssim),
+                ctypes.byref(out_worst_ssim), ctypes.byref(out_worst_ssim_frame),
+                ctypes.byref(out_ssim_tau), ctypes.byref(out_worst_ssim_defect),
+                ctypes.byref(out_pass_mask), ctypes.byref(out_worst_mae),
+            )
+            best_idx = out_best_ref.value
+            matched = ref_names[best_idx] if 0 <= best_idx < len(ref_names) else "orig"
+        elif has_v4:
             rc = fast.compare_video_v4(
                 os.fsencode(str(cand_path)), arr, len(encoded),
                 len(ref_rows), w, h, bpp, int(tol), float(limit), int(threads),
@@ -2508,6 +2787,8 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
                 res["worst_ssim_frame"] = int(out_worst_ssim_frame.value)
                 res["ssim_tau"] = round(float(out_ssim_tau.value), 6)
                 res["worst_ssim_defect"] = round(float(out_worst_ssim_defect.value), 6)
+            if has_v5:
+                res["worst_channel_mae"] = round(float(out_worst_mae.value), 6)
             return _finalize_video(res)
         raise GraderError(f"compare_video_fast failed (rc={rc}) on {cand_path}")
 
@@ -2671,6 +2952,8 @@ def _logmel_audio_check(a, b, acfg):
     worst_rms_ratio = 1.0
     frame_rms_ok = True
     any_active = False
+    min_wave_corr_obs = 1.0
+    max_lag = int(acfg.get("wave_corr_max_lag", 4))
 
     for ch in range(channels):
         ra = a[ch::channels]
@@ -2689,6 +2972,30 @@ def _logmel_audio_check(a, b, acfg):
         if not active.any():
             continue
         any_active = True
+
+        # F-08: Signed normalized waveform correlation over [-max_lag..+max_lag]
+        # catches 100% PCM phase inversion (corr = -1.0) and phase-destroyed stubs
+        # while tolerating legitimate 1..16 sample RSP buffering shifts.
+        r_norm = float(np.linalg.norm(ra))
+        c_norm = float(np.linalg.norm(rb))
+        if r_norm > 1e-6 and c_norm > 1e-6:
+            best_corr = -1.0
+            n_s = len(ra)
+            for lag in range(-max_lag, max_lag + 1):
+                if lag == 0:
+                    xa, xb = ra, rb
+                elif lag > 0:
+                    xa, xb = ra[lag:], rb[:n_s - lag]
+                else:
+                    xa, xb = ra[:n_s + lag], rb[-lag:]
+                na = float(np.linalg.norm(xa))
+                nb = float(np.linalg.norm(xb))
+                if na > 1e-6 and nb > 1e-6:
+                    cc = float(np.dot(xa, xb) / (na * nb))
+                    if cc > best_corr:
+                        best_corr = cc
+            if best_corr < min_wave_corr_obs:
+                min_wave_corr_obs = best_corr
 
         r_spec = np.abs(np.fft.rfft(r_win * win[None, :], axis=1)) ** 2
         c_spec = np.abs(np.fft.rfft(c_win * win[None, :], axis=1)) ** 2
@@ -2743,11 +3050,14 @@ def _logmel_audio_check(a, b, acfg):
 
     min_score = float(acfg.get("min_logmel_score", 0.95))
     min_frame_score = float(acfg.get("min_logmel_frame_score", 0.75))
+    min_wave_corr_req = acfg.get("min_wave_corr")
+    wave_corr_ok = (min_wave_corr_req is None) or (min_wave_corr_obs >= float(min_wave_corr_req))
     ok = (not any_active) or (
         min_mean >= min_score
         and min_frame >= min_frame_score
         and worst_rms_err <= rms_err_limit
         and frame_rms_ok
+        and wave_corr_ok
     )
     return {
         "pass": ok,
@@ -2757,6 +3067,8 @@ def _logmel_audio_check(a, b, acfg):
         "min_logmel_frame_score": min_frame_score,
         "rms_ratio": round(worst_rms_ratio, 4),
         "frame_rms_ok": frame_rms_ok,
+        "wave_corr": round(min_wave_corr_obs, 6),
+        "wave_corr_ok": wave_corr_ok,
     }
 
 
@@ -3930,6 +4242,22 @@ def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
             return {"pass": False, "status": "play_audio_silent", "scenario": mode, "scenarios": results}
         if cfg and cfg.get("contract", "sm64") == "sm64" and "sp_aud_dma_writes" in result and int(result["sp_aud_dma_writes"]) == 0:
             return {"pass": False, "status": "play_audio_dma_silent", "scenario": mode, "scenarios": results}
+        # F-04: Reject gutted/blank/frozen 3D rendering in PLAY=1 retail smoke
+        if "play_rdp_triangles" in result and int(result["play_rdp_triangles"]) < 100:
+            return {"pass": False, "status": "play_video_no_3d", "scenario": mode,
+                    "play_rdp_triangles": result.get("play_rdp_triangles"),
+                    "detail": "PLAY=1 ROM rendered fewer than 100 3D RDP triangles over 2,000 VI fields",
+                    "scenarios": results}
+        if "play_final_nonblack_frac" in result and float(result["play_final_nonblack_frac"]) < 0.05:
+            return {"pass": False, "status": "play_video_blank", "scenario": mode,
+                    "play_final_nonblack_frac": result.get("play_final_nonblack_frac"),
+                    "detail": "PLAY=1 final framebuffer is >95% black (retail rendering suppressed)",
+                    "scenarios": results}
+        if "play_final_unique_rgb555" in result and int(result["play_final_unique_rgb555"]) < 16:
+            return {"pass": False, "status": "play_video_degenerate", "scenario": mode,
+                    "play_final_unique_rgb555": result.get("play_final_unique_rgb555"),
+                    "detail": "PLAY=1 final framebuffer has <16 distinct colors (retail rendering gutted)",
+                    "scenarios": results}
     different = results["idle"]["play_final_video_hash"] != results["controller"]["play_final_video_hash"]
     return {"pass": different, "status": "completed" if different else "no_controller_response",
             "scenarios": results}
@@ -5163,6 +5491,11 @@ def grade(args):
         summary["speedups"][profile] = entry["speedup"]
         summary["cost_saved"][profile] = entry["cost_saved"]
         summary.setdefault("profiles", {})[profile] = entry
+    # F-10: Reconcile top-level status with the primary profile (console) so
+    # regression-cap failures do not report top-level status="valid".
+    primary_prof = summary.get("profiles", {}).get("console")
+    if isinstance(primary_prof, dict) and not primary_prof.get("valid", True):
+        return finish("invalid", primary_prof.get("reason", "primary profile budget/regression exceeded"))
     return finish("valid")
 
 

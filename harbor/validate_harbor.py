@@ -26,10 +26,19 @@ ALLOWED_FILES = {
 
 ALLOWED_TOML_KEYS = {
     "version": None,
-    "metadata": {"author_name", "author_email", "difficulty", "category", "tags"},
-    "verifier": {"timeout_sec", "env"},
-    "agent": {"timeout_sec"},
-    "environment": {"build_timeout_sec", "cpus", "memory_mb", "storage_mb", "allow_internet", "docker_image"},
+    "schema_version": None,
+    "task": {"name", "version", "description", "authors", "keywords"},
+    "artifacts": None,
+    "metadata": {
+        "author_name", "author_email", "difficulty", "category", "tags",
+        "difficulty_explanation", "solution_explanation", "verification_explanation",
+    },
+    "verifier": {"timeout_sec", "env", "environment", "environment_mode", "network_mode"},
+    "agent": {"timeout_sec", "network_mode", "allowed_hosts", "user"},
+    "environment": {
+        "build_timeout_sec", "cpus", "memory_mb", "storage_mb",
+        "allow_internet", "network_mode", "docker_image",
+    },
     "solution": {"env"},
 }
 
@@ -60,7 +69,7 @@ def validate_task(task_dir: pathlib.Path) -> list[str]:
             errors.append(f"task.toml invalid TOML: {exc}")
             cfg = {}
         for k, v in cfg.items():
-            if k == "version":
+            if k in ("version", "schema_version", "artifacts"):
                 continue
             if k not in ALLOWED_TOML_KEYS or not isinstance(ALLOWED_TOML_KEYS[k], set):
                 errors.append(f"task_toml_schema violation: unauthorized top-level key '{k}'")
@@ -68,7 +77,15 @@ def validate_task(task_dir: pathlib.Path) -> list[str]:
                 bad = set(v.keys()) - ALLOWED_TOML_KEYS[k]
                 for bk in sorted(bad):
                     errors.append(f"task_toml_schema violation: unauthorized key '{k}.{bk}'")
-        if (cfg.get("environment") or {}).get("allow_internet") is not False:
+        env_cfg = cfg.get("environment") or {}
+        ag_cfg = cfg.get("agent") or {}
+        ver_cfg = cfg.get("verifier") or {}
+        if cfg.get("schema_version") == "1.4":
+            if ag_cfg.get("network_mode") not in ("allowlist", "no-network"):
+                errors.append("anti_cheat_robustness: Harbor 1.4 agent.network_mode must be 'allowlist' or 'no-network'")
+            if ver_cfg.get("network_mode") != "no-network":
+                errors.append("anti_cheat_robustness: Harbor 1.4 verifier.network_mode must be 'no-network'")
+        elif env_cfg.get("allow_internet") is not False:
             errors.append("anti_cheat_robustness: environment.allow_internet must be false")
 
     # 3. instruction.md non-empty & zero leaked grader tolerances/paths
@@ -77,7 +94,7 @@ def validate_task(task_dir: pathlib.Path) -> list[str]:
         inst = inst_p.read_text(encoding="utf-8")
         if len(inst.strip()) < 200:
             errors.append("instruction.md is too short to specify task cleanly")
-        for forbidden in ("tests/test.sh", "solution/solve.sh", "/logs/verifier/reward.txt", "0.0035", "actor_radius"):
+        for forbidden in ("tests/test.sh", "solution/solve.sh", "/logs/verifier/reward.txt", "0.0035", "0.0010", "actor_radius"):
             if forbidden in inst:
                 errors.append(f"instruction_leakage: instruction.md must not expose '{forbidden}'")
 

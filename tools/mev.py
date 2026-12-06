@@ -968,7 +968,7 @@ def check(args):
                     ]
                     if logmel_fb:
                         fb_s = ", ".join(f"{w}(worst={ws:.1f}dB,avg={av:.1f}dB)" for w, ws, av in logmel_fb)
-                        print(f"  [WARN] AUDIO SNR<20dB LOGMEL FALLBACK on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
+                        print(f"  [WARN] AUDIO LOGMEL FALLBACK (avg<40dB or frame<20dB) on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
                     if git_dirty and not partial:
                         print("  NOTE: working tree has uncommitted changes — `git commit` verified milestones so host checkpoints capture them.")
                 else:

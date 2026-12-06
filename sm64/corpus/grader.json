@@ -1,5 +1,5 @@
 {
-  "version": "6.0",
+  "version": "6.2",
   "target": "sm64",
   "contract": "sm64",
   "rom": "build/us/sm64.us.z64",
@@ -125,11 +125,13 @@
     },
     "angle_tolerance": 4,
     "actor_tolerance": 0.1,
-    "actor_radius": 6000
+    "actor_radius": 100000
   },
   "video": {
     "channel_tolerance": 2,
-    "max_bad_fraction": 0.0035,
+    "max_bad_fraction": 0.0010,
+    "max_mean_bad_fraction": 0.00025,
+    "max_mean_channel_abs_err": 0.5,
     "min_ssim_score": 0.98,
     "min_ssim_frame_score": 0.85,
     "enforce_cross_route_variant_consistency": true
@@ -188,7 +190,8 @@
     "max_rms_ratio_err": 0.15,
     "min_frame_rms_ratio": 0.75,
     "max_frame_rms_ratio": 1.33,
-    "min_hf_energy_ratio": 0.35
+    "min_hf_energy_ratio": 0.35,
+    "min_wave_corr": 0.70
   },
   "section_weights": {
     "public": 0.0,
@@ -207,7 +210,7 @@
     "max_rdp_missing_sync_hazards_ratio": 1.05,
     "max_rdp_missing_sync_hazards_extra": 16,
     "max_isv_unauthorized_writes": 0,
-    "min_rsp_aud_ratio": 0.05,
+    "min_rsp_aud_ratio": 0.15,
     "min_sp_aud_dma_ratio": 0.9,
     "max_frame0_extra_ticks": 46875000,
     "max_frame0_extra_rsp_cycles": 40000000,

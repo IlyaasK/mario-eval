@@ -67,7 +67,7 @@ def main():
         p = ROOT / rel
         if p.is_file():
             txt = p.read_text(encoding="utf-8")
-            for cliff in ("0.35%", "0.0035", "40 dB", "1.15 * frames", "actor_radius"):
+            for cliff in ("0.35%", "0.0035", "0.10%", "0.0010", "40 dB", "1.15 * frames", "actor_radius"):
                 if cliff in txt:
                     errors.append(f"{rel}: leaks numeric gate cliff {cliff!r} into agent container (violates METR 43x opacity)")
 

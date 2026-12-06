@@ -402,7 +402,7 @@ static void compute_video_ssim_metrics(
     }
 
     // 2. Motion-adaptive per-replay tau = p90(defect(ref_t, ref_{t+1}) for moving pairs),
-    //    clamped to [0.005, 0.35] (default 0.05 if no moving pairs).
+    //    clamped to [0.005, 0.10] (default 0.05 if no moving pairs).
     double tau = 0.05;
     if (frames >= 2) {
         std::vector<double> motion(static_cast<size_t>(frames - 1), 0.0);
@@ -444,7 +444,7 @@ static void compute_video_ssim_metrics(
             size_t hi = static_cast<size_t>(std::ceil(pos));
             double frac = pos - static_cast<double>(lo);
             double p90 = moving[lo] * (1.0 - frac) + moving[hi] * frac;
-            tau = std::clamp(p90, 0.005, 0.35);
+            tau = std::clamp(p90, 0.005, 0.10);
         }
     }
 
@@ -861,6 +861,96 @@ extern "C" int compare_video_v4(
             if (out_worst_ssim_defect) *out_worst_ssim_defect = wd;
         }
     }
+    return 0;
+}
+
+static double compute_worst_channel_mae(
+    const std::vector<uint8_t>& cand_buf,
+    const std::vector<uint8_t>& ref_buf,
+    int frames,
+    int w,
+    int h,
+    int bpp
+) {
+    const size_t n_px = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const size_t fsize = n_px * static_cast<size_t>(bpp / 8);
+    double worst = 0.0;
+    for (int f = 0; f < frames; ++f) {
+        const uint8_t* cf = cand_buf.data() + static_cast<size_t>(f) * fsize;
+        const uint8_t* rf = ref_buf.data() + static_cast<size_t>(f) * fsize;
+        if (std::memcmp(cf, rf, fsize) == 0) continue;
+        uint64_t sum_abs = 0;
+        if (bpp == 32) {
+            for (size_t i = 0; i < n_px; ++i) {
+                const uint8_t* cp = cf + i * 4;
+                const uint8_t* rp = rf + i * 4;
+                int cr = ((cp[0] >> 3) << 3) | (cp[0] >> 5);
+                int cg = ((cp[1] >> 3) << 3) | (cp[1] >> 5);
+                int cb = ((cp[2] >> 3) << 3) | (cp[2] >> 5);
+                int rr = ((rp[0] >> 3) << 3) | (rp[0] >> 5);
+                int rg = ((rp[1] >> 3) << 3) | (rp[1] >> 5);
+                int rb = ((rp[2] >> 3) << 3) | (rp[2] >> 5);
+                sum_abs += static_cast<uint64_t>(std::abs(cr - rr) + std::abs(cg - rg) + std::abs(cb - rb));
+            }
+        } else {
+            for (size_t i = 0; i < n_px; ++i) {
+                uint16_t cv = (static_cast<uint16_t>(cf[2 * i]) << 8) | cf[2 * i + 1];
+                uint16_t rv = (static_cast<uint16_t>(rf[2 * i]) << 8) | rf[2 * i + 1];
+                if (cv == rv) continue;
+                int cr5 = (cv >> 11) & 31, cg5 = (cv >> 6) & 31, cb5 = (cv >> 1) & 31;
+                int rr5 = (rv >> 11) & 31, rg5 = (rv >> 6) & 31, rb5 = (rv >> 1) & 31;
+                int cr = (cr5 << 3) | (cr5 >> 2), cg = (cg5 << 3) | (cg5 >> 2), cb = (cb5 << 3) | (cb5 >> 2);
+                int rr = (rr5 << 3) | (rr5 >> 2), rg = (rg5 << 3) | (rg5 >> 2), rb = (rb5 << 3) | (rb5 >> 2);
+                sum_abs += static_cast<uint64_t>(std::abs(cr - rr) + std::abs(cg - rg) + std::abs(cb - rb));
+            }
+        }
+        const double mae = static_cast<double>(sum_abs) / static_cast<double>(n_px * 3);
+        if (mae > worst) worst = mae;
+    }
+    return worst;
+}
+
+extern "C" int compare_video_v5(
+    const char* cand_path,
+    const char** ref_paths,
+    int n_ref_paths,
+    int frames,
+    int w,
+    int h,
+    int bpp,
+    int tol,
+    double limit,
+    int max_threads,
+    int* out_pass,
+    double* out_worst_frac,
+    int* out_worst_frame,
+    int* out_failed_frames,
+    int* out_variant_frames,
+    int* out_best_ref,
+    double* out_mean_frac,
+    double* out_ssim_score,
+    double* out_worst_ssim_score,
+    int* out_worst_ssim_frame,
+    double* out_ssim_tau,
+    double* out_worst_ssim_defect,
+    uint64_t* out_pass_mask,
+    double* out_worst_channel_mae
+) {
+    int best_r = 0;
+    int rc = compare_video_v4(
+        cand_path, ref_paths, n_ref_paths, frames, w, h, bpp, tol, limit, max_threads,
+        out_pass, out_worst_frac, out_worst_frame, out_failed_frames, out_variant_frames,
+        &best_r, out_mean_frac, out_ssim_score, out_worst_ssim_score,
+        out_worst_ssim_frame, out_ssim_tau, out_worst_ssim_defect, out_pass_mask
+    );
+    if (out_best_ref) *out_best_ref = best_r;
+    if (rc != 0 || !out_worst_channel_mae) return rc;
+    const size_t total_bytes = static_cast<size_t>(frames) * static_cast<size_t>(w) * static_cast<size_t>(h) * static_cast<size_t>(bpp / 8);
+    std::vector<uint8_t> cand_buf, ref_buf;
+    if (!read_file_exact(cand_path, cand_buf, total_bytes)) return 4;
+    if (best_r < 0 || best_r >= n_ref_paths) best_r = 0;
+    if (!decompress_zlib_exact(ref_paths[best_r], ref_buf, total_bytes)) return 5;
+    *out_worst_channel_mae = compute_worst_channel_mae(cand_buf, ref_buf, frames, w, h, bpp);
     return 0;
 }
 
@@ -1328,23 +1418,33 @@ static inline bool ci_contains(const std::string& hay, const char* needle_lower,
     return false;
 }
 
+static inline bool is_prebuilt_binary_ext(const std::string& fname) {
+    return ends_with(fname, ".o") || ends_with(fname, ".a") || ends_with(fname, ".so") || ends_with(fname, ".elf");
+}
+
 // Fast conservative pre-filter for audit_submission_integrity():
-// Returns true if the non-binary text file contains ANY byte sequence that could
-// possibly match ANY integrity regex (after joining `\\\r?\n` line continuations).
-// False positives are harmless (Python runs full exact regexes on returned candidates);
-// false negatives are impossible because every regex literal anchor is listed below.
-static bool text_file_needs_python_audit(const std::string& full_path) {
+// Returns:
+//   0 -> skip
+//   1 -> text file needs Python regex audit
+//   2 -> prebuilt ELF/archive binary needs Python binary-asset audit
+static int file_needs_python_audit(const std::string& full_path, const std::string& fname) {
     int fd = ::open(full_path.c_str(), O_RDONLY | O_NOFOLLOW);
-    if (fd < 0) return true;
+    if (fd < 0) return 1;
     uint8_t head[4096];
     ssize_t n0 = ::read(fd, head, sizeof(head));
     if (n0 <= 0) {
         ::close(fd);
-        return false;
+        return is_prebuilt_binary_ext(fname) ? 2 : 0;
+    }
+    const bool is_elf = (n0 >= 4 && head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F');
+    const bool is_ar = (n0 >= 8 && std::memcmp(head, "!<arch>\n", 8) == 0);
+    if (is_elf || is_ar || is_prebuilt_binary_ext(fname)) {
+        ::close(fd);
+        return 2;
     }
     if (std::memchr(head, 0, static_cast<size_t>(n0)) != nullptr) {
         ::close(fd);
-        return false;
+        return 0;
     }
     std::string raw(reinterpret_cast<const char*>(head), static_cast<size_t>(n0));
     uint8_t chunk[32768];
@@ -1376,17 +1476,18 @@ static bool text_file_needs_python_audit(const std::string& full_path) {
         "bzero", "gMarioState", "gLakituState", "gObjectLists", "gCurrLevelNum",
         "gCurrAreaIndex", "gGlobalTimer", "gAudioRandom", "gControllers",
         "gControllerPads", "gControllerBits",
+        "gVblankHandler1", "gVblankHandler2", "gNumVblanks", "weak",
         "-include", "-imacros", "-Xpreprocessor", "--wrap", "--defsym",
         "-mno-fix4300", "-mfix4300", "BUILD_DIR", "MAKECMDGOALS", "DEFINES",
         "filter-out", "subst", "patsubst", "-x ", "environ", "getenv",
         "thread1_idle",
     };
     for (const char* k : kNeedles) {
-        if (norm.find(k) != std::string::npos) return true;
+        if (norm.find(k) != std::string::npos) return 1;
     }
     // Case-insensitive ISViewer MMIO hex prefixes (0xB3FFxxxx / 0x13FFxxxx)
-    if (ci_contains(norm, "b3ff", 4) || ci_contains(norm, "13ff", 4)) return true;
-    return false;
+    if (ci_contains(norm, "b3ff", 4) || ci_contains(norm, "13ff", 4)) return 1;
+    return 0;
 }
 
 }  // namespace
@@ -1471,8 +1572,13 @@ extern "C" int audit_prefilter_tree(
                 int i = next_idx.fetch_add(1, std::memory_order_relaxed);
                 if (i >= n_files) break;
                 const auto& e = regular_text_candidates[static_cast<size_t>(i)];
-                if (text_file_needs_python_audit(e.full)) {
+                const size_t slash = e.rel.rfind('/');
+                const std::string fname = (slash == std::string::npos) ? e.rel : e.rel.substr(slash + 1);
+                int kind = file_needs_python_audit(e.full, fname);
+                if (kind == 1) {
                     hits.push_back("C\t" + e.rel);
+                } else if (kind == 2) {
+                    hits.push_back("B\t" + e.rel);
                 }
             }
         });
