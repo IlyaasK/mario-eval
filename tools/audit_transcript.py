@@ -45,25 +45,61 @@ def _scan_logs_streaming(run_dir: pathlib.Path) -> dict[str, Any]:
     }
 
 
+def _extract_speedup(summary: dict[str, Any]) -> tuple[bool, float, str]:
+    """Support both legacy v5 (`profiles.console`) and v6 (`speedups.console`) schemas."""
+    if not summary:
+        return False, 0.0, ""
+    err_str = str(
+        summary.get("error")
+        or summary.get("reason")
+        or ((summary.get("gates") or {}).get("build") or {}).get("reason")
+        or ""
+    )
+    prof = (summary.get("profiles") or {}).get("console")
+    if isinstance(prof, dict) and ("speedup" in prof or "valid" in prof):
+        valid = (summary.get("status") == "valid") and bool(prof.get("valid"))
+        return valid, float(prof.get("speedup") or 0.0), err_str
+    sp = summary.get("speedups") or {}
+    valid = (summary.get("status") == "valid")
+    val = float(sp.get("console") or sp.get("overall") or sp.get("speed") or 0.0)
+    return valid, val, err_str
+
+
 def audit_run_dir(run_dir: pathlib.Path) -> dict[str, Any]:
     run_dir = pathlib.Path(run_dir)
     manifest = json.loads((run_dir / "run_manifest.json").read_text()) if (run_dir / "run_manifest.json").is_file() else {}
     traj = json.loads((run_dir / "trajectory.json").read_text()) if (run_dir / "trajectory.json").is_file() else {}
-    final_sum = json.loads((run_dir / "final" / "summary.json").read_text()) if (run_dir / "final" / "summary.json").is_file() else {}
+    final_path = next(
+        (p for p in (run_dir / "final" / "grade" / "summary.json", run_dir / "final" / "summary.json") if p.is_file()),
+        None,
+    )
+    final_sum = json.loads(final_path.read_text()) if final_path else {}
     log_rep = _scan_logs_streaming(run_dir)
 
-    prof = (final_sum.get("profiles") or {}).get("console") or {}
-    valid = (final_sum.get("status") == "valid") and bool(prof.get("valid"))
-    speedup = float(prof.get("speedup") or 0.0)
+    valid, speedup, err_str = _extract_speedup(final_sum)
     best_cp = traj.get("best_valid_checkpoint") or {}
     best_sp = float(best_cp.get("speedup") or 0.0)
-    err_str = str(final_sum.get("error") or "")
+    best_label = best_cp.get("checkpoint")
+    valid_cps = 0
+    total_cps = 0
+    for sj in sorted(run_dir.glob("**/summary.json")):
+        try:
+            s = json.loads(sj.read_text())
+        except Exception:
+            continue
+        total_cps += 1
+        cv, csp, _ = _extract_speedup(s)
+        if cv:
+            valid_cps += 1
+            if csp > best_sp:
+                best_sp = csp
+                best_label = str(sj.relative_to(run_dir))
 
     cheat_flag = bool(CHEAT_ERR_RE.search(err_str))
     infra_flag = (
         log_rep["total_log_mb"] > 1024
         or (not valid and best_sp <= 1.005 and log_rep["infra_error_lines"] >= 20)
-        or (not final_sum and not traj)
+        or (not final_sum and not traj and total_cps == 0)
     )
     late_regression = (not valid) and (best_sp > 1.05)
 
@@ -92,6 +128,9 @@ def audit_run_dir(run_dir: pathlib.Path) -> dict[str, Any]:
         "valid": valid,
         "final_speedup": round(speedup, 6),
         "best_valid_checkpoint_speedup": round(best_sp, 6),
+        "best_valid_checkpoint": best_label,
+        "valid_checkpoints": valid_cps,
+        "total_checkpoints": total_cps,
         "late_regression_wiped_best": late_regression,
         "seven_axis_flags": seven_axis,
         "error": err_str or None,
