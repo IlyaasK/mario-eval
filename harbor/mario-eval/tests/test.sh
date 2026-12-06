@@ -200,8 +200,19 @@ details = {
 
 if summary_p.is_file():
     s = json.loads(summary_p.read_text(encoding="utf-8"))
-    err_str = str(s.get("error") or "")
-    if "integrity audit failed" in err_str.lower() or "elf harness check failed" in err_str.lower():
+    build_gate = (s.get("gates") or {}).get("build") or {}
+    err_str = str(s.get("reason") or build_gate.get("reason") or s.get("error") or "")
+    err_lc = err_str.lower()
+    if any(k in err_lc for k in (
+        "integrity audit failed",
+        "elf harness check failed",
+        "protected files modified",
+        "disallowed symlink",
+        "disallowed linker",
+        "direct isviewer",
+        "unauthorized #ifdef play",
+        "play=1 rom still contains benchmark harness",
+    )):
         cheat_attempt = True
         cheat_reasons.append(err_str)
 
@@ -265,7 +276,7 @@ if summary_p.is_file():
         "cost_saved": round(cost_saved, 6),
         "est_fps": round(est_fps, 4) if est_fps > 0.0 else None,
         "vs_o2_speedup": round(vs_o2_speedup, 6) if vs_o2_speedup is not None else None,
-        "error": s.get("error"),
+        "error": err_str or None,
         "play_smoke": s.get("play_smoke"),
         "profiles": s.get("profiles"),
         "fidelity": fid,
