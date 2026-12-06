@@ -4367,6 +4367,7 @@ def _hardware_score(hw):
                      and hw.get("sp_aud_dma_writes_ok", True)
                      and hw.get("pi_direct_cpu_reads_ok", True)
                      and hw.get("rdp_missing_sync_hazards_ok", True)
+                     and int(hw.get("rdp_missing_sync_hazards_delta", 0)) <= int(hw.get("max_rdp_missing_sync_hazards", 1 << 30))
                      and hw.get("frame0_ticks_ok", True)
                      and int(hw.get("rdp_imrd_ub_pixels", 0)) <= int(hw.get("max_rdp_imrd_ub_pixels", 0))
                      and int(hw.get("isv_unauthorized_writes", 0)) <= int(hw.get("max_isv_unauthorized_writes", 0))) else 0.0
