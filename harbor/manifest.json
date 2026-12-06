@@ -1,7 +1,7 @@
 {
   "schema_version": "1.4",
   "task_name": "ilyaask/mario-eval",
-  "task_version": "6.0.0",
+  "task_version": "6.1.0",
   "verifier_mode": "separate-two-phase-nobody",
   "provenance": {
     "harbor_lint_default_findings": 0,
@@ -18,8 +18,8 @@
       "bytes": 416
     },
     "mario-eval/environment/docker-compose.yaml": {
-      "sha256": "a18d08c0f13b4e3c0b09d400fc00121043c855705b859e3def8c0ba79a3a549c",
-      "bytes": 2759
+      "sha256": "fff04e9279e6dbff83a6873b48fde3c3bdc82cae105aa95c97abb8b024e11e1d",
+      "bytes": 2857
     },
     "mario-eval/instruction.md": {
       "sha256": "cf5d03827b6b78da54423355941dadaec6cc363607e2d85dd948febc25d1c87e",
@@ -30,8 +30,8 @@
       "bytes": 1554
     },
     "mario-eval/task.toml": {
-      "sha256": "7471e871224bdcd1b3174ae3ef46f8a33c9533d1d5224918cc412171015cbf12",
-      "bytes": 2317
+      "sha256": "5c1ff7a58700ea85641a557c92cd10c31ca98efc1068edf1d66ec7f8e81e40d8",
+      "bytes": 2343
     },
     "mario-eval/tests/test.sh": {
       "sha256": "a15e067302a6b4a2a3f6c30706e03b01cb28119a1a3c8eeecd40702d37c89293",

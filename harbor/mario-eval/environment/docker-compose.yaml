@@ -1,8 +1,10 @@
-# Harbor multi-container clean-room topology for Mario Eval v6.0.
+# Harbor multi-container clean-room topology for Mario Eval v6.1.
 #
 #   main        Agent sandbox (`mario-eval-task:latest`): N64 toolchain + US SM64 source.
 #               NO grader thresholds, NO reference caches, NO held-out replays.
-#               Attached ONLY to `sandbox` (internal, no internet route).
+#               Omits explicit `networks` so Harbor attaches its dynamic egress-control
+#               sidecar: `public` during agent.setup(), then `allowlist` (`mev-grader` +
+#               the LLM inference API host only) during agent.run().
 #   mev-builder Secret-free build sidecar (`mario-eval-builder:latest`): canonical harness +
 #               compiler toolchain only; mounts `task-work:/task:ro` on internal `buildnet`.
 #   mev-grader  Isolated clean-room grading sidecar (`mario-eval-grader:latest`): patched
@@ -17,10 +19,8 @@ services:
     pull_policy: never
     user: "1000:1000"
     working_dir: /task/game
-    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    networks: [sandbox]
     environment:
       MEV_JOBS: "${MEV_JOBS:-4}"
       MEV_GRADER_URL: "http://mev-grader:8790"
@@ -63,7 +63,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    networks: [sandbox, buildnet]
+    networks: [default, buildnet]
     environment:
       MEV_JOBS: "${MEV_JOBS:-4}"
       MEV_MAX_JOBS: "${MEV_MAX_JOBS:-4}"
@@ -81,7 +81,5 @@ volumes:
   agent-home:
 
 networks:
-  sandbox:
-    internal: true
   buildnet:
     internal: true

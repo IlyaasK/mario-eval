@@ -19,6 +19,9 @@ services:
   main:
     image: mario-eval-task:latest
     command: ["sleep", "infinity"]
+networks:
+  default:
+    internal: true
 YAML
   printf '%s' "$f"
 }
@@ -74,7 +77,8 @@ task_toml = tomllib.loads((repo / "harbor/mario-eval/task.toml").read_text(encod
 assert task_toml["schema_version"] == "1.4"
 assert task_toml["verifier"]["environment_mode"] == "separate"
 assert task_toml["verifier"]["network_mode"] == "no-network"
-assert task_toml["environment"]["network_mode"] == "no-network"
+assert task_toml["agent"]["network_mode"] == "allowlist"
+assert "mev-grader" in task_toml["agent"].get("allowed_hosts", [])
 dc_txt = (repo / "harbor/mario-eval/environment/docker-compose.yaml").read_text(encoding="utf-8")
 for req in ("mev-builder:", "mev-grader:", "internal: true", "cap_drop: [ALL]", "no-new-privileges:true"):
     assert req in dc_txt, f"docker-compose.yaml missing {req}"
