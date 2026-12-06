@@ -148,6 +148,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # P0-A / P0-B: NEVER execute untrusted submission `make` or `git` inside mev-grader!
                 "MEV_NO_LOCAL_BUILD": "1",
                 "MEV_NO_GIT": "1",
+                "MEV_SERVER_MODE": "1",
             }
             if os.environ.get("MEV_BUILDER_URL"):
                 env["MEV_BUILDER_URL"] = os.environ["MEV_BUILDER_URL"]

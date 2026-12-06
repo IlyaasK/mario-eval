@@ -486,14 +486,15 @@ def summarize(out_dir, workload, full_frames=240, as_json=False, cfg=None):
     bus_ms = m.get("cpu_bus_contention_cycles", 0.0) / cpu_cpm
     insn_ms = max(0.0, m.get("cpu_ms", 0.0) - (ic_ms + dc_ms + wb_ms + uc_ms + bus_ms))
     print(f"  CPU breakdown: insn/other={insn_ms:.2f}ms  I$fill={ic_ms:.2f}ms  D$fill={dc_ms:.2f}ms  "
-          f"D$wb={wb_ms:.2f}ms  uncached={uc_ms:.2f}ms  bus_cont={bus_ms:.2f}ms")
+          f"D$wb={wb_ms:.2f}ms  uncached={uc_ms:.2f}ms  bus_cont={bus_ms:.2f}ms  "
+          f"[VR4300: 16KB 1-way I$/32B, 8KB 1-way D$/16B]")
     if m.get("rsp_gfx_ms", 0.0) or m.get("rsp_aud_ms", 0.0):
         rsp_other = max(0.0, m.get("rsp_ms", 0.0) - m.get("rsp_gfx_ms", 0.0) - m.get("rsp_aud_ms", 0.0))
         print(f"  RSP breakdown: gfx={m.get('rsp_gfx_ms', 0.0):.2f}ms  aud={m.get('rsp_aud_ms', 0.0):.2f}ms  other={rsp_other:.2f}ms")
     rdp_cpm = 62_500.0
     z_pct = (100.0 * m.get("rdp_z_rejected_pixels", 0.0) / max(m.get("rdp_pixels", 0.0), 1.0))
     print(f"  RDP breakdown: fill={m.get('rdp_fill_cycles',0)/rdp_cpm:.2f}ms "
-          f"[overlapping tags: im_rd={m.get('rdp_fill_imrd_cycles',0)/rdp_cpm:.2f}ms "
+          f"[overlapping tags: im_rd_fill={m.get('rdp_fill_imrd_cycles',0)/rdp_cpm:.2f}ms "
           f"2cyc={m.get('rdp_fill_2cycle_cycles',0)/rdp_cpm:.2f}ms "
           f"decal={m.get('rdp_fill_decal_cycles',0)/rdp_cpm:.2f}ms "
           f"copy={m.get('rdp_fill_copy_cycles',0)/rdp_cpm:.2f}ms]  "
@@ -702,9 +703,10 @@ def run(args, profile=False):
                     print(flush=True)
     summarize(out / "run", args.workload, full_frames=cfg["frames"], as_json=getattr(args, "json", False), cfg=cfg)
     if not getattr(args, "json", False):
-        print(f"\nraw output: {out}/run  (frames.jsonl, video.bin, audio.bin, obs.bin)")
-        if profile:
-            print(f"profile files: {out}/samples.txt{{,.dmiss,.dmissaddr,.imiss,.wb}}")
+        if os.environ.get("MEV_SERVER_MODE") != "1":
+            print(f"\nraw output: {out}/run  (frames.jsonl, video.bin, audio.bin, obs.bin)")
+            if profile:
+                print(f"profile files: {out}/samples.txt{{,.dmiss,.dmissaddr,.imiss,.wb}}")
         print_time_remaining()
 
 
@@ -958,12 +960,27 @@ def check(args):
                     cs_s = f"  cost_saved={100.0 * pinfo.get('cost_saved', 0):.2f}%" if "cost_saved" in pinfo else ""
                     ssim_s = f"  ssim={fid['video_ssim']:.4f}" if "video_ssim" in fid else ""
                     print(f"Primary profile [{primary}]: PASS  speedup={pinfo.get('speedup', 0):.4f}x{vo2_s}{cs_s}  reward={pinfo.get('reward', 0):+.6f}{ssim_s}")
+                    aud_wls = s.get("gates", {}).get("audio", {}).get("workloads", {})
+                    logmel_fb = [
+                        (wid, float(aw.get("worst_frame_snr_db", 0.0)), float(aw.get("snr_db", 0.0)))
+                        for wid, aw in aud_wls.items()
+                        if isinstance(aw, dict) and aw.get("mode") == "logmel"
+                    ]
+                    if logmel_fb:
+                        fb_s = ", ".join(f"{w}(worst={ws:.1f}dB,avg={av:.1f}dB)" for w, ws, av in logmel_fb)
+                        print(f"  [WARN] AUDIO SNR<20dB LOGMEL FALLBACK on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
                     if git_dirty and not partial:
                         print("  NOTE: working tree has uncommitted changes — `git commit` verified milestones so host checkpoints capture them.")
                 else:
                     print(f"Primary profile [{primary}]: FAIL  ({pinfo.get('reason', 'budget exceeded')})")
             else:
                 reason = s.get("reason") or "failed"
+                vid_reason = (s.get("gates", {}).get("video") or {}).get("reason")
+                if vid_reason and vid_reason not in reason:
+                    reason = f"{reason}; video: {vid_reason}"
+                pr_detail = (s.get("gates", {}).get("play_runtime") or {}).get("detail")
+                if pr_detail and pr_detail not in reason:
+                    reason = f"{reason} ({pr_detail})"
                 fid_s = f"  (fidelity={fid.get('overall', 0):.4f}, ssim={fid.get('video_ssim', 0):.4f})" if fid else ""
                 print(f"Status: {s.get('status', 'invalid').upper()}  ({reason}){fid_s}")
 

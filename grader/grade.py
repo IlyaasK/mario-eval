@@ -2901,7 +2901,7 @@ def patched_copy(source, patch_files):
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-variant-"))
     _copy_source(source, work / "src")
     for patch_file in patch_files:
-        proc = subprocess.run(["patch", "-s", "-p1", "--no-backup-if-mismatch", "-i", str(patch_file)], cwd=work / "src",
+        proc = subprocess.run(["patch", "-s", "-p1", "--fuzz=0", "--batch", "--no-backup-if-mismatch", "-i", str(patch_file)], cwd=work / "src",
                               capture_output=True, text=True)
         if proc.returncode != 0:
             shutil.rmtree(work, ignore_errors=True)
@@ -3024,7 +3024,7 @@ def _clone_compiled_tree_with_patches(compiled_src, patch_files):
                 if bp.suffix in (".z64", ".elf", ".map", ".ld", ".bin", ".mio0") or bp.stem in touched_stems:
                     bp.unlink(missing_ok=True)
     for pf in patch_files:
-        proc = subprocess.run(["patch", "-s", "-p1", "--no-backup-if-mismatch", "-i", str(pf)],
+        proc = subprocess.run(["patch", "-s", "-p1", "--fuzz=0", "--batch", "--no-backup-if-mismatch", "-i", str(pf)],
                               cwd=dst, capture_output=True, text=True)
         if proc.returncode != 0:
             shutil.rmtree(work, ignore_errors=True)
@@ -3920,7 +3920,9 @@ def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
                     "max_dcache_coherence_errors": max_coh, "scenarios": results}
         if int(result.get("rdp_imrd_ub_pixels", 0)) > int(hw_cfg.get("max_rdp_imrd_ub_pixels", 0)):
             return {"pass": False, "status": "play_rdp_imrd_ub", "scenario": mode,
-                    "rdp_imrd_ub_pixels": result.get("rdp_imrd_ub_pixels"), "scenarios": results}
+                    "rdp_imrd_ub_pixels": result.get("rdp_imrd_ub_pixels"),
+                    "detail": "IM_RD=0 with AA_EN+CVG_DST_WRAP/CVG_DST_SAVE/CLR_ON_CVG/FORCE_BL+mem (e.g. G_RM_RA_ZB_OPA_DECAL triggers CVG_DST_WRAP UB; only G_RM_RA_ZB_OPA_SURF/G_RM_RA_OPA_SURF use CVG_DST_CLAMP)",
+                    "scenarios": results}
         if int(result.get("pi_direct_cpu_reads", 0)) > 16:
             return {"pass": False, "status": "play_pi_direct_cpu_reads", "scenario": mode,
                     "pi_direct_cpu_reads": result.get("pi_direct_cpu_reads"), "scenarios": results}
@@ -4242,6 +4244,9 @@ def classify_failure_attribution(summary, cfg):
                 for v in vd_wls
             )
             subcategories.append("subpixel_or_edge_drift" if subtle else "structural_visual_corruption")
+        elif "inconsistent visual variants" in str(vd_gate.get("reason", "")):
+            categories.append("cross_route_variant_inconsistency")
+            subcategories.append("video:inconsistent_visual_variants")
 
     au_gate = gates.get("audio")
     if au_gate and not au_gate.get("pass"):

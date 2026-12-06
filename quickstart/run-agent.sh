@@ -1360,14 +1360,25 @@ PY
     log "agent invocation $N exited (rc=$exit_rc elapsed=${elapsed}s stop=${stop_reason:-unknown})"
 
     # 1. Check 5h / rolling quota exhaustion BEFORE rapid fails or noop counting.
-    # Reset progressive backoff streak whenever the invocation did real work (>=120s).
-    [ "$elapsed" -ge 120 ] && QUOTA_STREAK=0
+    # Count real tool calls in $AGENT_LOG rather than blindly trusting elapsed >= 120:
+    # omp's 10-attempt 429 retry loop can burn ~4085s with 0 tool calls.
+    inv_did_work="$(python3 - "$AGENT_LOG" <<'PY' 2>/dev/null || echo 0
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if not p.is_file():
+    print(0); raise SystemExit
+txt = p.read_text(errors="replace")[:2_000_000]
+did = bool(re.search(r'"type"\s*:\s*"(toolCall|tool_use|tool_execution_start|item\.completed)"|"step_type"\s*:\s*"tool"', txt))
+print(1 if did else 0)
+PY
+)"
+    [ "$elapsed" -ge 120 ] && [ "$inv_did_work" = "1" ] && QUOTA_STREAK=0
     quota_info="$(detect_quota_pause "$AGENT_LOG" "$exit_rc" "$elapsed" "$QUOTA_STREAK")"
     if [ -n "$quota_info" ]; then
       IFS=$'\t' read -r q_wait q_reason <<< "$quota_info"
-      # Refund immediate quota-probe failures (<30s) so repeated probes never erode active budget.
+      # Refund 100% of zero-work quota retry/probe invocations so 429 retry storms never steal active budget.
       local probe_refund=0
-      if [ "$elapsed" -lt 30 ] && [ "$QUOTA_STREAK" -ge 1 ]; then
+      if [ "$inv_did_work" = "0" ] || { [ "$elapsed" -lt 30 ] && [ "$QUOTA_STREAK" -ge 1 ]; }; then
         probe_refund="$elapsed"
       fi
       QUOTA_PAUSES=$((QUOTA_PAUSES + 1))

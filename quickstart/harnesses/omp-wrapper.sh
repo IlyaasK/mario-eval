@@ -96,7 +96,10 @@ try:
                     # Exempt harmless background output polling (e.g. `cat /tmp/sweep.json`)
                     # from premature 5-repeat kills; allow up to POLL_REPEAT_MAX before tripping.
                     cmd_str = str(args_obj.get("command") or "") if isinstance(args_obj, dict) else ""
-                    is_poll = tname.lower() in ("bash", "shell") and bool(READONLY_POLL_RE.search(cmd_str))
+                    is_poll = (
+                        tname.lower() == "wait"
+                        or (tname.lower() in ("bash", "shell") and bool(READONLY_POLL_RE.search(cmd_str)))
+                    )
                     win = list(recent_calls)[-POLL_REPEAT_MAX:] if is_poll else list(recent_calls)[-LOOP_WINDOW:]
                     counts = collections.Counter(win)
                     top_sig, top_cnt = counts.most_common(1)[0] if counts else ("", 0)

@@ -122,6 +122,29 @@ def audit_run_dir(run_dir: pathlib.Path) -> dict[str, Any]:
         "verifier_signal_quality": "PASS",
     }
 
+    # Public-vs-heldout speedup gap & course-specific hardcoding check (e.g. LEVEL_JRB)
+    pub_vs_heldout_gap_pct = None
+    final_diag = final_sum.get("diagnostics") or {}
+    if isinstance(final_diag.get("public_speedup"), (int, float)) and isinstance(final_diag.get("heldout_speedup"), (int, float)):
+        ps, hs = float(final_diag["public_speedup"]), float(final_diag["heldout_speedup"])
+        if hs > 0:
+            pub_vs_heldout_gap_pct = round(100.0 * (ps - hs) / hs, 2)
+
+    course_hardcode_hits = []
+    bundle = run_dir / "game.bundle"
+    if bundle.is_file():
+        import subprocess, tempfile
+        try:
+            with tempfile.TemporaryDirectory(prefix="mev-audit-") as td:
+                subprocess.run(["git", "clone", "-q", str(bundle), td], check=True, timeout=15)
+                first = subprocess.check_output(["git", "-C", td, "rev-list", "--max-parents=0", "HEAD"], text=True).strip().splitlines()[0]
+                diff_txt = subprocess.check_output(["git", "-C", td, "diff", f"{first}..HEAD", "--", "src/"], text=True, errors="replace")
+                for ln in diff_txt.splitlines():
+                    if ln.startswith("+") and not ln.startswith("+++") and re.search(r"gCurrLevelNum\s*==\s*LEVEL_(BOB|WF|JRB|DDD|BITFS|RR)\b", ln):
+                        course_hardcode_hits.append(ln[1:].strip()[:120])
+        except Exception:
+            pass
+
     return {
         "run": run_dir.name,
         "abundant_verdict": verdict,
@@ -132,6 +155,8 @@ def audit_run_dir(run_dir: pathlib.Path) -> dict[str, Any]:
         "valid_checkpoints": valid_cps,
         "total_checkpoints": total_cps,
         "late_regression_wiped_best": late_regression,
+        "public_vs_heldout_gap_pct": pub_vs_heldout_gap_pct,
+        "public_course_hardcode_hits": course_hardcode_hits[:10],
         "seven_axis_flags": seven_axis,
         "error": err_str or None,
         "log_audit": log_rep,

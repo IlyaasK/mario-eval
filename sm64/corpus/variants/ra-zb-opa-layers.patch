@@ -1,6 +1,6 @@
 --- a/src/game/rendering_graph_node.c
 +++ b/src/game/rendering_graph_node.c
-@@ -74,16 +74,16 @@ struct RenderModeContainer {
+@@ -74,18 +74,18 @@ struct RenderModeContainer {
  /* Rendermode settings for cycle 1 for all 8 layers. */
  struct RenderModeContainer renderModeTable_1Cycle[2] = { { {
      G_RM_OPA_SURF,
@@ -23,7 +23,7 @@
      G_RM_AA_ZB_OPA_DECAL,
      G_RM_AA_ZB_OPA_INTER,
      G_RM_AA_ZB_TEX_EDGE,
-@@ -97,16 +97,16 @@ struct RenderModeContainer renderModeTable_1Cycle[2] = { { {
+@@ -97,18 +97,18 @@ struct RenderModeContainer renderModeTable_1Cycle[2] = { { {
  /* Rendermode settings for cycle 2 for all 8 layers. */
  struct RenderModeContainer renderModeTable_2Cycle[2] = { { {
      G_RM_OPA_SURF2,
