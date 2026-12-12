@@ -1,0 +1,261 @@
+{
+  "version": "6.3",
+  "agent_budget_seconds": 85200,
+  "routes": {
+    "public": {
+      "count": 6,
+      "weight": 0.0
+    },
+    "heldout_scripted": {
+      "count": 20,
+      "weight": 0.75
+    },
+    "heldout_mash": {
+      "count": 6,
+      "weight": 0.25
+    }
+  },
+  "runs": [
+    {
+      "model": "Nemotron 3.5 Super VL 120B",
+      "model_id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "track": "nim",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-11T08:59:35.979929Z",
+      "status": "valid",
+      "reward": 0.260185,
+      "speedup": 1.434324,
+      "vs_o2_speedup": 1.119014,
+      "cost_saved": 0.302807,
+      "section_speedups": {
+        "public": 1.424378,
+        "heldout_scripted": 1.421578,
+        "heldout_mash": 1.47325
+      },
+      "profile_speedups": {
+        "stutter": 1.387534,
+        "speed": 1.490848,
+        "rdp": 0.999806,
+        "rsp": 1.766987,
+        "traffic": 1.149251,
+        "memory": 1.025583
+      }
+    },
+    {
+      "model": "Inkling 2 Small",
+      "model_id": "thinkingmachines/inkling-2-small",
+      "track": "nim",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-10T09:15:24.048350Z",
+      "status": "valid",
+      "reward": 0.256757,
+      "speedup": 1.427523,
+      "vs_o2_speedup": 1.113708,
+      "cost_saved": 0.299486,
+      "section_speedups": {
+        "public": 1.422421,
+        "heldout_scripted": 1.428082,
+        "heldout_mash": 1.425847
+      },
+      "profile_speedups": {
+        "stutter": 1.420964,
+        "speed": 1.444671,
+        "rdp": 1.168473,
+        "rsp": 1.766987,
+        "traffic": 1.248505,
+        "memory": 1.024247
+      }
+    },
+    {
+      "model": "Mistral Large 4",
+      "model_id": "mistralai/mistral-large-4-1t-a52b",
+      "track": "nim",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-10T09:12:19.477826Z",
+      "status": "valid",
+      "reward": 0.243599,
+      "speedup": 1.40172,
+      "vs_o2_speedup": 1.093577,
+      "cost_saved": 0.286591,
+      "section_speedups": {
+        "public": 1.400656,
+        "heldout_scripted": 1.400217,
+        "heldout_mash": 1.406237
+      },
+      "profile_speedups": {
+        "stutter": 1.401022,
+        "speed": 1.413748,
+        "rdp": 1.168472,
+        "rsp": 1.766985,
+        "traffic": 1.242904,
+        "memory": 1.026892
+      }
+    },
+    {
+      "model": "Step 5 Preview",
+      "model_id": "stepfun-ai/step-5-preview",
+      "track": "nim",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-10T09:15:44.224279Z",
+      "status": "valid",
+      "reward": 0.227481,
+      "speedup": 1.370747,
+      "vs_o2_speedup": 1.069413,
+      "cost_saved": 0.270471,
+      "section_speedups": {
+        "public": 1.348482,
+        "heldout_scripted": 1.357192,
+        "heldout_mash": 1.412232
+      },
+      "profile_speedups": {
+        "stutter": 1.314249,
+        "speed": 1.470327,
+        "rdp": 0.999329,
+        "rsp": 0.999999,
+        "traffic": 1.129046,
+        "memory": 1.021277
+      }
+    },
+    {
+      "model": "Inkling 2 Mini",
+      "model_id": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+      "track": "tinker-free",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-09T20:02:21.678310Z",
+      "status": "valid",
+      "reward": 0.218336,
+      "speedup": 1.353479,
+      "vs_o2_speedup": 1.055942,
+      "cost_saved": 0.261164,
+      "section_speedups": {
+        "public": 1.345422,
+        "heldout_scripted": 1.35062,
+        "heldout_mash": 1.362094
+      },
+      "profile_speedups": {
+        "stutter": 1.336675,
+        "speed": 1.39431,
+        "rdp": 1.168698,
+        "rsp": 1.000739,
+        "traffic": 1.194368,
+        "memory": 1.021219
+      }
+    },
+    {
+      "model": "Kimi K3.1 Pro",
+      "model_id": "moonshotai/kimi-k3.1-pro",
+      "track": "nim",
+      "harness": "kimi-code",
+      "harness_version": "2.9.0",
+      "finished_at": "2026-12-09T09:28:44.579855Z",
+      "status": "valid",
+      "reward": 0.19328,
+      "speedup": 1.307272,
+      "vs_o2_speedup": 1.019892,
+      "cost_saved": 0.235048,
+      "section_speedups": {
+        "public": 1.306807,
+        "heldout_scripted": 1.310973,
+        "heldout_mash": 1.296234
+      },
+      "profile_speedups": {
+        "stutter": 1.317869,
+        "speed": 1.312192,
+        "rdp": 1.169876,
+        "rsp": 1.766989,
+        "traffic": 1.209565,
+        "memory": 1.016691
+      }
+    },
+    {
+      "model": "MiniMax M3.1 Flash",
+      "model_id": "minimaxai/minimax-m3.1-flash",
+      "track": "nim",
+      "harness": "mcode",
+      "harness_version": "0.8.2",
+      "finished_at": "2026-12-09T09:29:56.393300Z",
+      "status": "valid",
+      "reward": 0.189794,
+      "speedup": 1.30097,
+      "vs_o2_speedup": 1.014975,
+      "cost_saved": 0.231343,
+      "section_speedups": {
+        "public": 1.307854,
+        "heldout_scripted": 1.302926,
+        "heldout_mash": 1.295121
+      },
+      "profile_speedups": {
+        "stutter": 1.305082,
+        "speed": 1.304482,
+        "rdp": 1.169875,
+        "rsp": 1.766989,
+        "traffic": 1.209389,
+        "memory": 1.016652
+      }
+    },
+    {
+      "model": "GLM 5.3 Flash",
+      "model_id": "z-ai/glm-5.3-flash",
+      "track": "nim",
+      "harness": "zcode",
+      "harness_version": "4.0.0",
+      "finished_at": "2026-12-09T09:28:44.665625Z",
+      "status": "valid",
+      "reward": 0.169965,
+      "speedup": 1.265695,
+      "vs_o2_speedup": 0.987455,
+      "cost_saved": 0.20992,
+      "section_speedups": {
+        "public": 1.255494,
+        "heldout_scripted": 1.265273,
+        "heldout_mash": 1.266962
+      },
+      "profile_speedups": {
+        "stutter": 1.270606,
+        "speed": 1.27427,
+        "rdp": 1.132556,
+        "rsp": 1.766989,
+        "traffic": 1.1773,
+        "memory": 1.016626
+      }
+    },
+    {
+      "model": "Gemini 4 Neon (xhigh)",
+      "model_id": "gemini-4-neon-xhigh",
+      "track": "google",
+      "harness": "antigravity-oauth",
+      "harness_version": "1.5.26",
+      "finished_at": "2026-12-09T09:26:33.153747Z",
+      "status": "invalid",
+      "reward": 0.0,
+      "public_pass": true,
+      "failed_gates": [
+        "audio",
+        "gameplay",
+        "video"
+      ],
+      "gameplay_field": "mario_pos"
+    },
+    {
+      "model": "Nemotron 3 Ultra 550B",
+      "model_id": "nvidia/nemotron-3-ultra-550b-a55b",
+      "track": "nim",
+      "harness": "omp",
+      "harness_version": "19.4.4",
+      "finished_at": "2026-12-11T08:56:56.985574Z",
+      "status": "invalid",
+      "reward": 0.0,
+      "public_pass": true,
+      "failed_gates": [
+        "gameplay",
+        "video"
+      ],
+      "gameplay_field": "actors"
+    }
+  ]
+}

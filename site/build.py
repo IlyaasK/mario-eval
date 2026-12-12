@@ -1910,13 +1910,50 @@ def ci_roofline_html(board):
     )
 
 
-def build_index(out, board, sm64_rows, post_items, clips):
-    lead = next((e for e in board["entries"] if e["kind"] in AGENT_KINDS and e["valid"]), None)
-    base_fps = next(e["fps"] for e in board["entries"] if e["kind"] == "baseline")
-    top = (f'<p class="top-cand">Top candidate: <a href="{lead["href"]}">{esc(lead["name"])}</a> '
-           f'<b>{lead["fps"]:.0f} FPS</b> <b>({lead["speedup"]:.3f}&times;)</b></p>') if (lead and lead.get("fps")) else (
-           f'<p class="top-cand">Top candidate: <a href="{lead["href"]}">{esc(lead["name"])}</a> '
-           f'<b>{lead["speedup"]:.3f}&times;</b></p>' if lead else "")
+def harbor_chart(runs):
+    valid = [r for r in runs if r["status"] == "valid"]
+    gcc = valid[0]["speedup"] / valid[0]["vs_o2_speedup"]
+    scale = math.ceil((valid[0]["speedup"] - 1) * 10) / 10
+    bars = "".join(
+        f'<div class="harbor-bar"><span>{esc(r["model"])}</span>'
+        f'<span class="harbor-track"><i style="width:{(r["speedup"] - 1) / scale * 100:.2f}%"></i></span>'
+        f'<b>{r["speedup"]:.3f}×</b></div>' for r in valid
+    )
+    return f"""<div class="box">
+<div class="box-title">Harbor v6.3 · Final speedup</div>
+<div class="harbor-bars" style="--gcc:{(gcc - 1) / scale * 100:.2f}%">{bars}</div>
+<p>1996 build: 1.000× at left · <span style="color:var(--amber)">gold line: GCC -O2 ({gcc:.3f}×)</span></p>
+<p>{len(valid)} of {len(runs)} passed · <a href="{BASE}/leaderboard/">All results and failed gates &rarr;</a></p></div>"""
+
+
+def harbor_results(runs):
+    rows = []
+    failures = []
+    for r in runs:
+        label = f'{esc(r["model"])}<small>{esc(r["harness"])} {esc(r["harness_version"])} · {esc(r["track"])}</small>'
+        if r["status"] == "invalid":
+            failures.append(f'<tr class="invalid"><td>{label}</td><td colspan="5">'
+                            f'<span class="tag invalid">Invalid</span> {esc(", ".join(r["failed_gates"]))}</td></tr>')
+            continue
+        sections = r["section_speedups"]
+        rows.append(f'<tr><td>{label}</td><td class="num pos"><b>{r["speedup"]:.3f}×</b></td>'
+                    f'<td class="num">{r["vs_o2_speedup"]:.3f}×</td><td class="num">{r["cost_saved"]:.1%}</td>'
+                    f'<td class="num">{sections["heldout_scripted"]:.3f}×</td>'
+                    f'<td class="num">{sections["heldout_mash"]:.3f}×</td></tr>')
+    return f"""<p>December 8–11, 2026 · One 24-hour slot per model and harness, with 23h40m budgeted for agent work.
+Only the final submission counts. Speedup is relative to the 1996 build unless marked otherwise.</p>
+<div class="harbor-table"><table><thead><tr><th>Model / harness</th><th class="num">Speedup</th>
+<th class="num">vs GCC -O2</th><th class="num">Cost saved</th><th class="num">Scripted</th>
+<th class="num">Random</th></tr></thead><tbody>{"".join(rows + failures)}</tbody></table></div>
+<div class="box"><div class="box-title">What separated the top two?</div>
+<p>Inkling 2 Small won the scripted split. Nemotron 3.5 Super VL gained enough on random inputs to finish
+0.48% ahead overall. With one trial each, we can’t tell whether the order would repeat.</p>
+<p>Both invalid entries passed public checks. Neon diverged on Mario’s position; Ultra failed to match an actor.
+Neither receives credit for speed on a game that diverges from the reference.</p>
+<p><a href="{REPO}/blob/main/results/harbor-v6.3.json">Downloadable grades and hardware profiles &rarr;</a></p></div>"""
+
+
+def build_index(out, board, sm64_rows, post_items, clips, runs):
     featured = player_html(clips, full=False) if clips else ""
     hw_vis = hw_speedup_visual_html(sm64_rows, board)
     body = f"""
@@ -1926,18 +1963,21 @@ def build_index(out, board, sm64_rows, post_items, clips):
     <p>We give AI coding agents the C source of Super Mario 64, N64 hardware specs, and 24 hours to make it run as fast as
     possible on an original 4&nbsp;MB console, without changing the game. Every frame is costed on an instrumented N64 emulator
     and checked against the 1996 game.</p>
-    <p>The 1996 build runs at about {base_fps:.0f} uncapped frames per second on our routes (well shy of the N64's 60&nbsp;Hz refresh ceiling).
-    There is no score cap: agents push console FPS and speedup as high as the 4&nbsp;MB hardware allows.</p>
-    {top}
+    <p>December 2026 · Ten Harbor trials, one per model and harness. Seven beat a compiler-only GCC -O2 build.
+    The best valid submission cut estimated frame cost by {runs[0]["cost_saved"]:.1%}.</p>
     <div class="hero-btns"><a class="px-btn primary" href="{BASE}/leaderboard/">Leaderboard</a>
     <a class="px-btn" href="{BASE}/watch/">Watch</a><a class="px-btn" href="{BASE}/blog/">Blog</a></div>
   </div>
-  <div class="hero-chart">{speedup_chart(board, title="Best valid N64 FPS & speedup over 24h (hover checkpoints)")}</div>
+  <div class="hero-chart">{harbor_chart(runs)}</div>
 </section>
 <div class="col">
+<h2 class="px-h">Replay archive</h2>
+<p class="muted">These clips use earlier benchmark versions. Their scores are not Harbor v6.3 grades.</p>
+{featured}
+<details class="archive"><summary>v5.0 archive · checkpoint charts, compute costs and model pages</summary>
+{speedup_chart(board, title="v5.0 · Best valid N64 FPS & speedup over 24h")}
 <div class="sec-head-row"><h2 class="px-h">Cost &amp; compute Pareto frontier</h2><a class="mini-btn" href="{BASE}/leaderboard/">Full leaderboard &rarr;</a></div>
 {pareto_explorer_html(board)}
-{featured}
 
 <div class="sec-head-row"><h2 class="px-h">Where the speedup comes from</h2><a class="mini-btn" href="{BASE}/calibration/">Calibration &rarr;</a></div>
 {hw_vis}
@@ -1947,11 +1987,12 @@ def build_index(out, board, sm64_rows, post_items, clips):
 {diagnostic_ruler_table_html(board)}
 {ci_roofline_html(board)}
 {continuation_html(board)}
+</details>
 
-<h2 class="px-h">Scoring</h2>
+<h2 class="px-h">Scoring · v6.3</h2>
 <div class="box">
 <p>After 24 hours we rebuild the agent's game from source in a secret-free isolated builder container and replay recorded controller
-input on {board["routes"]} routes: the {board["public"]} public courses the agent can test, plus {board["private"]}
+input on 32 routes: the 6 public courses the agent can test, plus 26
 private routes it never sees (other courses and seeded button mashing). A frame costs as much as the busiest of the
 console's four units, which run in parallel: <code>max(CPU, RSP, RDP, RDRAM bus)</code>. See
 <a href="{BASE}/blog/mario-eval-v6-2/">Mario Eval v6.2&ndash;v6.3</a>,
@@ -1960,30 +2001,27 @@ console's four units, which run in parallel: <code>max(CPU, RSP, RDP, RDRAM bus)
 <a href="{BASE}/blog/what-the-emulator-measures/">What the emulator measures</a>, and
 <a href="{BASE}/blog/calibrating-the-grader/">Calibrating the grader</a>.</p>
 <div class="score-sec"><span class="k" style="color:var(--pcb)">Speedup, FPS &amp; RL reward</span><span class="w">score</span>
-<p>In Mario Eval v5.0, the 6 public dev courses carry <b>0% weight</b> in the final score — 100% of the score comes from
-unseen private held-out trajectories (75% scripted multi-course/multi-act routes, 25% seeded random-input routes across 18 SM64 worlds).
-We report unbounded <b>speedup</b> (<code>1 / geomean(T<sub>cand</sub> / T<sub>1996</sub>)</code>) with <b>paired-bootstrap 95% CIs</b> and <b>BH-FDR rank bands</b>,
-<b>uncapped console FPS</b>, <b>N64 hardware roofline (%SoL)</b>, log-scaled RL reward (<code>log<sub>2</sub>(speedup) / 4</code>), and bounded <b>cycle cost saved</b>
-<code>1 &minus; T<sub>cand</sub> / T<sub>1996</sub> &isin; [0%, 100%)</code>.</p></div>
-<div class="score-sec"><span class="k" style="color:var(--spark)">Diagnostic sub-rulers</span><span class="w">telemetry</span>
-<p>Every run automatically reports <b>per-route effective speedup</b>, <b>held-out generalization</b>, <b>public-only overfit drift</b>,
-<b>24h working-tree retention</b> (<code>final / peak</code>), and <b>numerical failure attribution</b> (VR4300 CPU ISA traps, 4 MB RDRAM OOB, cache/DMA UB, <code>PLAY=1</code> divergence, actor desync, video/audio regressions) without reading transcripts.</p></div>
+<p>All routes must pass. Public courses carry no score weight. Console speedup is the weighted geometric mean of
+speedups on 20 private scripted routes (75%) and 6 private random-input routes (25%). Frame cost saved is
+<code>1 − 1/speedup</code>. Harbor scales reward by <code>log₂(speedup) / 2</code> for valid improvements above 1.005×.
+The v6.3 verifier exports final speedups, not FPS or intermediate checkpoints.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--amber)">Gameplay</span><span class="w">gate</span>
-<p>Mario's position, speed, action and stats, the camera, and every actor within 2000 units match the 1996 game on every frame.</p></div>
+<p>Mario's position, speed, action and stats, the camera, and actors within 100,000 units are checked against the 1996 game on every frame.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--cyan)">Video</span><span class="w">gate</span>
-<p>Each frame matches the original picture, or one consistent accepted variant (such as Nintendo's F3DEX2 microcode) across all routes, on 99.65% of pixels (&le; 0.35% bad) within &plusmn;2/31 per channel and &ge; 0.98 single-scale 16&times;16 block-SSIM.</p></div>
+<p>Each frame must match the original picture or one consistent accepted variant across routes. At most 0.10% of pixels
+may exceed the tolerance per frame, with a 0.025% mean cap, channel error and block-SSIM checks.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--red-soft)">Audio</span><span class="w">gate</span>
 <p>At least 40 dB signal-to-noise against the original sound output, or a perceptual 40-band log-mel spectrogram match (&ge; 0.95 L1 CMN Hill score on both stereo channels, loudness-guarded) for timing-preserving audio rewrites.</p></div>
 <div class="score-sec"><span class="k" style="color:var(--indigo-lit)">Hardware</span><span class="w">gate</span>
-<p>Fits in 4 MB of RAM with zero unaligned <code>CACHE 0x0d</code> ops, zero KSEG1 dirty-cache synonyms, coherent SP/DP DMA writebacks, untouched harness/<code>PLAY</code> glue, and a linked <code>PLAY=1</code> retail console ROM that cold-boots with active video and RSP audio. No route may regress &gt; 5%. Failing any gate scores &minus;1.</p></div>
+<p>Fits in 4 MB of RAM with coherent DMA, untouched harness and a playable <code>PLAY=1</code> ROM that cold-boots with active video and RSP audio. No route may regress &gt; 5%. Failing any gate earns zero Harbor reward.</p></div>
 </div>
 
 <h2 class="px-h">How models run</h2>
 <div class="box">
 <p>Each model gets a Docker container with the Super Mario 64 decompilation (extracted assets, no ROM), the SGI IDO
 and GCC MIPS compilers, the instrumented emulator, and a <code>mev</code> tool that builds, runs, profiles and grades
-the public courses. It has no internet access beyond its model API. We run each model for 24 hours; the host
-commits its work and grades a snapshot on every route every two hours.</p>
+the public courses. Each 24-hour Harbor slot reserves 23 hours and 40 minutes for the agent.
+The verifier grades the final submission in isolation.</p>
 <p>See <a href="{BASE}/blog/building-mario-eval/">Building Mario Eval</a> for the container layout and the task statement.</p>
 </div>
 
@@ -2249,13 +2287,12 @@ def pareto_explorer_html(board):
     return chart_html(views, title="Pareto frontier: N64 speedup vs cost, tokens, active compute &amp; evaluations (hover points)")
 
 
-def build_leaderboard(out, board, sm64_rows, agent_runs):
+def build_leaderboard(out, board, sm64_rows, agent_runs, runs):
     body = f"""<div class="col">
-<h1 class="px-h">Leaderboard</h1>
-<p class="muted">Ranked by console speedup over the 1996 build on {board["routes"]} routes: the {board["public"]} public
-courses agents can test plus {board["private"]} private routes they never see. Native/vendor harnesses are used where available
-(and <code>omp</code> for models without a native harness). Rank bands reflect Benjamini&ndash;Hochberg FDR (q=0.05) paired-bootstrap
-cliques; free/NIM models scale to 3 seeds while paid frontier models report 1 seed with route-level 95% CIs.</p>
+<h1 class="px-h">Leaderboard · Harbor v6.3</h1>
+<p class="muted">Six public routes gate correctness. Twenty private scripted routes count for 75% and six random-input routes for 25%.</p>
+{harbor_results(runs)}
+<details class="archive" id="v5"><summary>v5.0 archive · {board["routes"]} routes, separate grading protocol</summary>
 {board_cards(board)}
 {diagnostic_ruler_table_html(board)}
 {ci_roofline_html(board)}
@@ -2264,6 +2301,7 @@ cliques; free/NIM models scale to 3 seeds while paid frontier models report 1 se
 <h2 class="px-h">Cost &amp; compute Pareto frontier</h2>
 {pareto_explorer_html(board)}
 {continuation_html(board)}
+</details>
 {bands_html(sm64_rows)}
 <h2 class="px-h">Reference ladder</h2>
 <p class="muted">Each rung is one known patch on the clean game, graded on the 6 public courses. Switch profiles to rank by a
@@ -2276,7 +2314,7 @@ single unit. Every rung, including the rejected shortcuts, is on the <a href="{B
 <pre><code># 1. Prepare Super Mario 64 and private held-out trajectories (keep PRIVATE_SEED secret)
 ./scripts/build-images.sh --no-task
 ./sm64/setup.sh "/path/to/Super Mario 64 (USA).z64"
-python3 sm64/corpus/make_replays.py --heldout /private/replays --heldout-seed "$PRIVATE_SEED"
+python3 sm64/corpus/make_replays.py --heldout /private/replays --heldout-seed "$PRIVATE_SEED" --ood-stress
 ./scripts/precompute.sh --heldout /private/replays --cache /private/reference
 ./scripts/precompute.sh
 ./scripts/build-images.sh
@@ -2357,7 +2395,7 @@ def build_model(out, e, board):
             f'</div>'
         )
     body = f"""<div class="col">
-<a class="back" href="{BASE}/leaderboard/">&larr; Leaderboard</a>
+<a class="back" href="{BASE}/leaderboard/#v5">&larr; v5.0 leaderboard archive</a>
 <div class="model-head">
   <div><h1 class="px-h">{esc(e["name"])}</h1><div class="model-meta">{meta}</div>
   <div class="model-stats"><div><span>Last grade</span><b>{e["end_h"]:.1f} active h</b></div>
@@ -2510,8 +2548,10 @@ def main():
     board = build_board(trial_rows or sm64_rows, agent_runs)
     if board is None:
         sys.exit("no agent or reference runs with a workload_set under results/")
-    build_index(out, board, sm64_rows, post_items, clips)
-    build_leaderboard(out, board, sm64_rows, agent_runs)
+    runs = json.loads((ROOT / "results/harbor-v6.3.json").read_text())["runs"]
+    runs.sort(key=lambda r: r.get("speedup", 0), reverse=True)
+    build_index(out, board, sm64_rows, post_items, clips, runs)
+    build_leaderboard(out, board, sm64_rows, agent_runs, runs)
     for e in board["entries"]:
         if e["kind"] in AGENT_KINDS and e["valid"]:
             build_model(out, e, board)

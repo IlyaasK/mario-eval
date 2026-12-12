@@ -1,9 +1,9 @@
-# Mario Eval (v6.0)
+# Mario Eval (v6.3)
 
 A 24-hour RLVR systems-engineering benchmark and evaluation environment for coding agents:
 **super-optimize Super Mario 64 for an unexpanded 4 MB Nintendo 64 without changing the player experience.**
 
-The agent receives the complete C/assembly US decompilation (`n64decomp/sm64`), pinned N64 toolchains (SGI IDO + `mips64-elf-gcc`), offline community N64 hardware specifications ([N64brew Wiki](https://n64brew.dev/), CC BY-SA 4.0), an instrumented cycle-, cache-, RSP-, and 62.5 MHz RDP-accurate N64 emulator ([ares](https://github.com/ares-emulator/ares)), and a clock-weighted per-function/cache-line profiler. Every optimization is verified against player-equivalent gameplay (preserving 1996 SM64 physics and speedrun quirks while permitting engine UB fixes), whole-frame pixel-level video + 16×16 block-SSIM (with accepted quality-improving visual variants), stereo audio SNR + log-mel similarity, unexpanded 4 MB RDRAM hardware & cache/DMA coherence invariants, playable real-time console builds (`PLAY=1` cold-boot runtime smoke), and **32 private held-out multi-course/multi-act trajectories**.
+The agent receives the complete C/assembly US decompilation (`n64decomp/sm64`), pinned N64 toolchains (SGI IDO + `mips64-elf-gcc`), offline community N64 hardware specifications ([N64brew Wiki](https://n64brew.dev/), CC BY-SA 4.0), an instrumented N64 emulator ([ares](https://github.com/ares-emulator/ares)), and a clock-weighted per-function/cache-line profiler. The verifier checks gameplay, video, audio, memory and cache coherence, and a playable `PLAY=1` build. The v6.3 cohort used **32 routes: 6 public and 26 private**.
 
 Site, leaderboard, uncapped N64 FPS curves, calibration results, and write-ups:
 **<https://ilya.as/mario-eval/>**. Modeled on Mechanize's
@@ -12,6 +12,20 @@ Site, leaderboard, uncapped N64 FPS curves, calibration results, and write-ups:
 Super Mario 64 work.
 
 This repository contains **no Nintendo code, ROMs, or assets** (`sm64/decomp/`, `cache/`, and `*.z64` are git-ignored).
+
+## Harbor v6.3 results · December 8–11, 2026
+
+[Final grades and hardware profiles](results/harbor-v6.3.json) · [Leaderboard](https://ilya.as/mario-eval/leaderboard/)
+
+All ten trials finished. Eight passed every gate and seven beat GCC `-O2`.
+Nemotron 3.5 Super VL led at **1.434×** the 1996 build, **0.48%** ahead of
+Inkling 2 Small. Inkling led on scripted routes; Nemotron led on random inputs.
+These are single trials per model/harness, not evidence of a repeatable ordering.
+
+Gemini 4 Neon and Nemotron 3 Ultra passed the public checks but failed private
+gameplay and video checks; Neon also failed audio. Both received zero reward.
+Each 24-hour slot budgeted 23h40m for the agent. Only final submissions were
+graded; the older [v5.0 trajectories](results/agents/) are a separate cohort.
 
 ## Quick start
 
@@ -30,21 +44,21 @@ Requires Docker and a legally dumped US Super Mario 64 `.z64` ROM (`SHA-1: 9bef1
 ./quickstart/smoke-test.sh
 
 # 4. (Host evaluation) Generate private seeded held-out replays & reference outside the repo
-python3 sm64/corpus/make_replays.py --heldout /private/replays --heldout-seed "$PRIVATE_SEED"
+python3 sm64/corpus/make_replays.py --heldout /private/replays --heldout-seed "$PRIVATE_SEED" --ood-stress
 ./scripts/precompute.sh --heldout /private/replays --cache /private/reference
 MEV_REFERENCE_DIR=/private/reference ./scripts/calibrate.sh --heldout /private/replays
 ```
 
-## How grading works (v6.0)
+## How grading works (v6.3)
 
 1. **Zero-Spoiler Contract & Real Hardware Docs**: Inside the task container, `/task/TASK.md` states only the behavioral contract, gates, and tools (zero codebase spoilers), accompanied by read-only `/task/spec/MEASUREMENT.md` and 20 SHA-256-verified [N64brew Wiki](https://n64brew.dev/) hardware reference pages in `/task/spec/n64brew/`.
 2. **Integrity & Playable Console Check (`PLAY=1`)**: Protected harness/boot files (`mev.c`, `mev.h`, `asm/rom_header.s`, `asm/boot.s`) and `#ifdef PLAY` glue are verified against canonical SHA-256 hashes and ELF symbol/ISViewer-PC checks. Host grading compiles both builds cleanly in an isolated, privilege-dropped build environment and boots the linked `PLAY=1` ROM twice (`idle` + `controller`), verifying changing VI video, controller response, 4 MB RAM safety, DMA coherence, and active RSP audio (`play_rsp_aud_cycles > 0`).
 3. **100% Held-Out Final Score Weight (Host Evaluation)**:
    - **Public dev courses (`0%` final score weight)**: `bob`, `wf`, `jrb`, `ddd`, `bitfs`, `rr` — available locally via `mev run`, `mev profile`, `mev check`, and `mev stress`, plus `mev diff <replay.txt>` for arbitrary custom replays across SM64 levels (`4..36`) and acts (`1..6`).
-   - **Private held-out routes (`100%` final score weight: `75%` scripted + `25%` random-input mash)**: **32 private trajectories** synthesized from `--heldout-seed` across **18 SM64 courses and multiple acts** (`bbh`, `ccm`, `hmc`, `ssl`, `bob`, `sl`, `wdw`, `jrb`, `thi`, `ttc`, `rr`, `lll`, `ddd`, `wf`, `ttm`, `bitdw`, `bitfs`, `bits`).
+   - **Private held-out routes (100% of the score)**: 14 scripted routes plus 6 additional stress routes with `--ood-stress` (75% together), and 6 seeded random-input routes (25%).
 4. **Correctness Gates**:
    - **Execution & Hardware**: 240 completed frames, `0` synchronous CPU fault/trap exceptions, `highest_byte <= 4,194,304` (4 MB RDRAM), `oob_rdram_accesses == 0` (`0x00400000..0x03EFFFFF`), `cache_uncached_ops == 0`, `cache_cde_unaligned_ops == 0`, `cache_kseg1_dirty_synonyms == 0`, `pi_direct_cpu_reads_delta == 0`, `rdp_imrd_ub_pixels == 0`, `rdram_dma_coherence_errors == 0`, `sp_dmem_coherence_errors <= 1.15 * frames`, active RSP audio DMA (`sp_aud_dma_writes`), and VR4300 `-mfix4300` silicon erratum binary verification.
-   - **Gameplay (Player Equivalence)**: Exact `frame`, `level_area`, `mario_stats`, `mario_action`, and `actor_count`; `mario_pos`, `mario_vel`, `mario_floor_height` within `±0.01`; `cam_pos`, `cam_focus` within `±0.02`; unordered bipartite match of every actor within `2000` units of Mario (`±0.1` position, exact action/state).
+   - **Gameplay (Player Equivalence)**: Exact `frame`, `level_area`, `mario_stats`, `mario_action`, and `actor_count`; `mario_pos`, `mario_vel`, `mario_floor_height` within `±0.01`; `cam_pos`, `cam_focus` within `±0.02`; unordered bipartite match of every actor within `100000` units of Mario (`±0.1` position, exact action/state).
    - **Video**: Every frame matches baseline or one consistent accepted visual variant (`full-detail`, `no-lod`, `f3dex2`, `ra-zb-opa`, `rr-statics`) across all routes with `<= 0.10%` pixels exceeding `±2/31` in a `3×3` neighborhood (mean `<= 0.025%`, full-frame channel MAE `<= 0.5/255`) **and** 16×16 block-SSIM `>= 0.98` (worst frame `>= 0.85`).
    - **Audio**: Stereo 32 kHz SNR `>= 40 dB` (worst frame `>= 20 dB`) or 40-band log-mel similarity `>= 0.95` (worst frame `>= 0.75`, RMS ratio within `±15%`); silent frames remain silent.
 5. **Profiles, Speedups & Uncapped FPS**:
@@ -59,7 +73,7 @@ MEV_REFERENCE_DIR=/private/reference ./scripts/calibrate.sh --heldout /private/r
 | `traffic` | RDRAM traffic | `rdram_bytes` across all bus masters | `<= 5%` | `cpu_effective_cycles <= 5%` |
 | `memory` | RAM footprint | `footprint_bytes` (distinct 16B RDRAM lines touched) | `0%` | `cpu_effective_cycles <= 5%` |
 
-Each valid submission emits unbounded `speedup = 1 / geomean_weighted(cand / base)`, `est_fps`, `cost_saved = 1 - 1/speedup`, `vs_o2_speedup`, and Harbor continuous reward `reward = log2(speedup) / log2(MEV_REWARD_TARGET_SPEEDUP)` (default target `4.0×`, empirically calibrated above Kaze's ~`2.5–3.5×` 4 MB N64 ceiling) alongside `metrics.json` (`partial_score`, `effective_speedup`, and `reward_log2_16x` for backward comparability).
+The headline metric is unbounded `speedup = 1 / geomean_weighted(cand / base)`. Harbor also reports `cost_saved = 1 - 1/speedup` and `vs_o2_speedup` for valid builds. Valid speedups above 1.005× earn `log2(speedup) / log2(MEV_REWARD_TARGET_SPEEDUP)` (default normalization `4.0×`); otherwise reward is zero. The v6.3 Harbor exports have no aggregate FPS values. Do not infer FPS from the v5.0 baseline or count diagnostic `effective_speedup` as a passing score.
 
 ## Hackability Assessment & Verifier Isolation
 

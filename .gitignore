@@ -1,5 +1,6 @@
 # Run outputs: keep only calibration and published agent summaries (used by the site).
 results/*
+!results/harbor-v6.3.json
 !results/sm64-calibration/
 results/sm64-calibration/*/*
 !results/sm64-calibration/*/summary.json

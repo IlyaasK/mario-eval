@@ -97,10 +97,16 @@ article.prose img { max-width: 100%; }
   padding: 36px 28px 44px; border-bottom: 1px solid var(--bezel); margin-bottom: 8px;
 }
 .hero h1 { font-size: 18px; font-weight: 400; line-height: 1.5; margin: 0 0 18px; }
+.harbor-bars { display: grid; gap: 12px; margin-bottom: 16px; }
+.harbor-bar { display: grid; grid-template-columns: minmax(120px, 38%) 1fr 6ch; gap: 10px; align-items: center; font-variant-numeric: tabular-nums; }
+.harbor-track { background: var(--bezel); border-radius: 2px; position: relative; height: 10px; }
+.harbor-track i { display: block; height: 100%; background: var(--cyan); border-radius: inherit; }
+.harbor-bar:first-child i { background: var(--pcb); }
+.harbor-track::after { content: ""; position: absolute; top: -3px; bottom: -3px; width: 2px; left: var(--gcc); background: var(--amber); }
+.harbor-table { overflow-x: auto; margin-bottom: 18px; }
+.harbor-table small { display: block; color: var(--text-dim); }
+.archive > summary { cursor: pointer; padding: 18px 0; color: var(--amber); }
 .hero p { color: var(--text-dim); font-size: 12.8px; }
-.top-cand { margin-top: 18px; color: var(--text-dim); font-size: 12px; }
-.top-cand a { color: var(--text); font-family: var(--pixel); font-size: 11px; margin: 0 6px; }
-.top-cand b { font-family: var(--pixel); font-size: 11px; color: var(--pcb); font-weight: 400; }
 .hero-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
 .px-btn {
   display: inline-flex; align-items: center; justify-content: center; height: 38px;
