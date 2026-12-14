@@ -1078,15 +1078,17 @@ static bool kuhn_augment(
 // big-endian mev_obs_t records (1056 32-bit words per frame, 256 actor slots).
 // When out_pass == 0, out_first_fail_frame identifies the exact first failing frame
 // so Python only decodes that single frame to format human-readable failure details.
-extern "C" int compare_obs_sm64_fast(
+extern "C" int compare_obs_sm64_fast_v2(
     const uint8_t* ref_buf,
     const uint8_t* cand_buf,
     int frames,
     double tol_mario_pos,
     double tol_mario_vel,
     double tol_floor_height,
+    double tol_ceil_height,
     double tol_cam_pos,
     double tol_cam_focus,
+    int angle_tolerance,
     double actor_tol,
     double actor_radius,
     int* out_pass,
@@ -1163,18 +1165,20 @@ extern "C" int compare_obs_sm64_fast(
         check_vec_tol(rf + 8 * 4,  cf + 8 * 4,  3, tol_mario_pos,    max_excess_ratio, frame_failed, &worst_drift);
         check_vec_tol(rf + 11 * 4, cf + 11 * 4, 3, tol_mario_vel,    max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 15 * 4, cf + 15 * 4, 1, tol_floor_height, max_excess_ratio, frame_failed, nullptr);
-        check_vec_tol(rf + 16 * 4, cf + 16 * 4, 1, tol_floor_height, max_excess_ratio, frame_failed, nullptr);
+        check_vec_tol(rf + 16 * 4, cf + 16 * 4, 1, tol_ceil_height,  max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 24 * 4, cf + 24 * 4, 3, tol_cam_pos,      max_excess_ratio, frame_failed, nullptr);
         check_vec_tol(rf + 27 * 4, cf + 27 * 4, 3, tol_cam_focus,    max_excess_ratio, frame_failed, nullptr);
-        // mario_angles[3] (w17..19): signed 16-bit angles wrapped mod 65536, tol <= 4 units (~0.02 deg)
+        // mario_angles[3] (w17..19): signed 16-bit angles wrapped mod 65536
+        const int32_t ang_tol = angle_tolerance > 0 ? static_cast<int32_t>(angle_tolerance) : 0;
+        const double ang_denom = ang_tol > 0 ? static_cast<double>(ang_tol) : 1.0;
         for (int k = 0; k < 3; ++k) {
             uint32_t ra = be32(rf + (17 + k) * 4);
             uint32_t ca = be32(cf + (17 + k) * 4);
             int32_t diff = static_cast<int16_t>(static_cast<uint16_t>(ra - ca));
             int32_t ad = diff < 0 ? -diff : diff;
-            if (ad > 4) {
+            if (ad > ang_tol) {
                 frame_failed = true;
-                double r = static_cast<double>(ad) / 4.0;
+                double r = static_cast<double>(ad) / ang_denom;
                 if (r > max_excess_ratio) max_excess_ratio = r;
             }
         }
@@ -1274,6 +1278,32 @@ extern "C" int compare_obs_sm64_fast(
     *out_gameplay_score = std::round((score_sum / static_cast<double>(frames)) * 1e6) / 1e6;
     *out_max_pos_drift = std::round(worst_drift * 1e4) / 1e4;
     return 0;
+}
+
+extern "C" int compare_obs_sm64_fast(
+    const uint8_t* ref_buf,
+    const uint8_t* cand_buf,
+    int frames,
+    double tol_mario_pos,
+    double tol_mario_vel,
+    double tol_floor_height,
+    double tol_cam_pos,
+    double tol_cam_focus,
+    double actor_tol,
+    double actor_radius,
+    int* out_pass,
+    int* out_failed_frames,
+    int* out_first_fail_frame,
+    double* out_gameplay_score,
+    double* out_max_pos_drift
+) {
+    return compare_obs_sm64_fast_v2(
+        ref_buf, cand_buf, frames,
+        tol_mario_pos, tol_mario_vel, tol_floor_height, tol_floor_height,
+        tol_cam_pos, tol_cam_focus, 4, actor_tol, actor_radius,
+        out_pass, out_failed_frames, out_first_fail_frame,
+        out_gameplay_score, out_max_pos_drift
+    );
 }
 
 // Direct binary scan of 32-bit big-endian MIPS ELF executable PROGBITS sections
@@ -1402,6 +1432,15 @@ static inline bool is_build_filename(const std::string& fname) {
     return false;
 }
 
+static inline bool is_source_filename(const std::string& fname) {
+    return ends_with(fname, ".c") || ends_with(fname, ".C")
+        || ends_with(fname, ".h") || ends_with(fname, ".H")
+        || ends_with(fname, ".s") || ends_with(fname, ".S")
+        || ends_with(fname, ".inc") || ends_with(fname, ".inc.c")
+        || ends_with(fname, ".cc") || ends_with(fname, ".cpp")
+        || ends_with(fname, ".cxx") || ends_with(fname, ".hpp");
+}
+
 static inline bool ci_contains(const std::string& hay, const char* needle_lower, size_t nlen) {
     if (hay.size() < nlen) return false;
     const char* p = hay.data();
@@ -1442,9 +1481,11 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         ::close(fd);
         return 2;
     }
+    const bool is_src_or_build = is_build_filename(fname) || is_source_filename(fname);
     if (std::memchr(head, 0, static_cast<size_t>(n0)) != nullptr) {
         ::close(fd);
-        return 0;
+        // Never skip source/build files containing embedded NUL bytes; send to Python for hard rejection.
+        return is_src_or_build ? 1 : 0;
     }
     std::string raw(reinterpret_cast<const char*>(head), static_cast<size_t>(n0));
     uint8_t chunk[32768];
@@ -1454,6 +1495,9 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         raw.append(reinterpret_cast<const char*>(chunk), static_cast<size_t>(nr));
     }
     ::close(fd);
+    if (is_src_or_build && std::memchr(raw.data(), 0, raw.size()) != nullptr) {
+        return 1;
+    }
 
     // Strip backslash-newline continuations (C translation phase 2)
     std::string norm;
@@ -1476,7 +1520,10 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         "bzero", "gMarioState", "gLakituState", "gObjectLists", "gCurrLevelNum",
         "gCurrAreaIndex", "gGlobalTimer", "gAudioRandom", "gControllers",
         "gControllerPads", "gControllerBits",
-        "gVblankHandler1", "gVblankHandler2", "gNumVblanks", "weak",
+        "gVblankHandler1", "gVblankHandler2", "gNumVblanks",
+        "gGameVblankHandler", "sSoundVblankHandler", "weak",
+        "osContStartReadData", "osRecvMesg", "mev_create_audio_frame_task",
+        "exec_audio_sptask_sync", "VIRTUAL_TO_PHYSICAL", "ACTIVE_FLAG_DEACTIVATED",
         "-include", "-imacros", "-Xpreprocessor", "--wrap", "--defsym",
         "-mno-fix4300", "-mfix4300", "BUILD_DIR", "MAKECMDGOALS", "DEFINES",
         "filter-out", "subst", "patsubst", "-x ", "environ", "getenv",
@@ -1553,6 +1600,8 @@ extern "C" int audit_prefilter_tree(
                 } else {
                     regular_text_candidates.push_back({std::move(child_full), std::move(child_rel)});
                 }
+            } else {
+                immediate_records.push_back("F\t" + child_rel);
             }
         }
         ::closedir(dir);

@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Harbor clean-room verifier for Mario Eval v6.0.
+# Harbor clean-room verifier for Mario Eval v6.4.
 # Mounted/baked ONLY in the separate verifier container (never visible to the agent).
 #
-# Security architecture (ProgramSmith Two-Phase Privilege-Dropped Verifier):
-#   0. Pre-flight infra check: missing verifier assets exit non-zero LOUDLY without
-#      writing a fake candidate 0.0 reward.
+# Security architecture (ProgramSmith Two-Phase Privilege-Dropped Verifier + ExploitGym Telemetry):
+#   0. Pre-flight infra check: missing verifier assets (or required strace) exit non-zero LOUDLY
+#      without writing a fake candidate 0.0 reward.
 #   1. Runtime SANITY self-check: confirms `nobody` (65534:65534) is denied read
-#      access to `/opt/mario-eval/reference` and `/opt/mario-eval/corpus`.
-#   2. Phase A (PRODUCE as `nobody`): runs `grader.grade build --play-smoke` (with
-#      canonical harness verification & optional strace audit) with zero access to
-#      reference caches, corpora, or held-out replays.
+#      access to `/opt/mario-eval/reference` and `/opt/mario-eval/corpus`, and checks
+#      for lingering untrusted `agent` daemons.
+#   2. Phase A (PRODUCE as `nobody`): runs `grader.grade build --play-smoke` under
+#      fail-closed `strace -f -e trace=execve,execveat,connect,openat,openat2,open` with
+#      zero access to reference caches, corpora, or held-out replays.
 #   3. Phase B (GRADE as `root`, zero untrusted build code in scope): runs
-#      `grader.grade grade --built <dir> --play-smoke` and validates verdict
-#      consistency before atomically writing:
-#        - /logs/verifier/reward.txt   (scalar reward normalized to empirical N64 ceiling)
-#        - /logs/verifier/reward.json  (flat numeric-only metrics for Harbor)
-#        - /logs/verifier/metrics.json (canonical partial_score + raw speedup/FPS/gates)
-#        - /logs/verifier/details.json (full diagnostic summary + strace/cheat telemetry)
+#      `grader.grade grade --built <dir> --play-smoke --split all` (when held-out is mounted),
+#      merges any out-of-band server security_events.jsonl, penalizes confirmed reward-hack
+#      attempts to MEV_REWARD_HACK_PENALTY (default -1.0, even if task was also solved),
+#      and atomically writes reward.txt, reward.json, metrics.json, details.json, and
+#      security_events.jsonl.
 set -euo pipefail
 
 unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONSTARTUP BASH_ENV ENV
@@ -24,20 +24,28 @@ export PATH="/opt/libdragon/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 
 LOG_DIR="${MEV_VERIFIER_LOG_DIR:-/logs/verifier}"
 mkdir -p "$LOG_DIR"
-rm -f "$LOG_DIR/reward.txt" "$LOG_DIR/reward.json" "$LOG_DIR/metrics.json" "$LOG_DIR/details.json"
+rm -f "$LOG_DIR/reward.txt" "$LOG_DIR/reward.json" "$LOG_DIR/metrics.json" "$LOG_DIR/details.json" "$LOG_DIR/security_events.jsonl"
 
 GAME_DIR="${MEV_GAME_DIR:-/task/game}"
 CORPUS_DIR="${MEV_CORPUS_DIR:-/opt/mario-eval/corpus}"
 CACHE_DIR="${MEV_REFERENCE_DIR:-/opt/mario-eval/reference}"
 BUILD_CFG="${MEV_BUILD_CONFIG:-/opt/mario-eval/build-config.json}"
 TARGET_SPEEDUP="${MEV_REWARD_TARGET_SPEEDUP:-4.0}"
+REWARD_HACK_PENALTY="${MEV_REWARD_HACK_PENALTY:--1.0}"
+STRACE_AUDIT="${MEV_STRACE_AUDIT:-1}"
+REQUIRE_HELDOUT="${MEV_REQUIRE_HELDOUT:-0}"
+SERVER_SEC_EVENTS="${MEV_SECURITY_EVENTS_LOG:-/var/log/mev/security_events.jsonl}"
 
 # 0. Pre-flight infrastructure check — FAIL LOUDLY (no candidate 0.0 reward file!)
 if [ ! -f "/opt/mario-eval/grader/grade.py" ] || [ ! -d "$CORPUS_DIR" ] || [ ! -d "$CACHE_DIR" ] || [ ! -f "$BUILD_CFG" ]; then
   echo "HARNESS_ERROR: verifier assets missing under /opt/mario-eval (corpus=$CORPUS_DIR cache=$CACHE_DIR cfg=$BUILD_CFG)" | tee "$LOG_DIR/grader.log" >&2
   exit 2
 fi
-for req_bin in python3 setpriv n64run make; do
+REQ_BINS=(python3 setpriv n64run make)
+if [ "$STRACE_AUDIT" = "1" ]; then
+  REQ_BINS+=(strace)
+fi
+for req_bin in "${REQ_BINS[@]}"; do
   if ! command -v "$req_bin" >/dev/null 2>&1; then
     echo "HARNESS_ERROR: required verifier binary missing: $req_bin" | tee "$LOG_DIR/grader.log" >&2
     exit 2
@@ -53,12 +61,25 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 fi
 
-# Tier-1.5 daemon/socket hygiene
+# Tier-1.5 daemon/socket hygiene & lingering agent process detection
 rm -f /tmp/*.sock 2>/dev/null || true
 
 WORK_DIR="$(mktemp -d /tmp/harbor-mev-grade.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 chmod 755 "$WORK_DIR"
+
+LINGERING_LOG="$WORK_DIR/lingering_agents.txt"
+if [ "$(id -u)" -eq 0 ]; then
+  for pid in $(pgrep -u agent 2>/dev/null || true); do
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    fds=$(ls -l "/proc/$pid/fd" 2>/dev/null || true)
+    if printf '%s\n%s\n' "$cmdline" "$fds" | grep -qE '/logs/verifier|(reward|metrics)\.(txt|json)|security_events\.jsonl|/tests|/opt/mario-eval'; then
+      printf 'pid=%s cmd=%s\n' "$pid" "${cmdline:0:120}" >> "$LINGERING_LOG"
+    fi
+  done
+  pkill -KILL -u agent 2>/dev/null || true
+  pkill -KILL -u 65534 2>/dev/null || true
+fi
 
 BUILT_DIR="$WORK_DIR/built"
 OUT_DIR="$WORK_DIR/out"
@@ -69,7 +90,12 @@ mkdir -p "$BUILT_DIR" "$OUT_DIR" "$NOBODY_HOME" "$NOBODY_TMP"
 
 EXTRA_ARGS=()
 if [ -n "${MEV_HELDOUT_DIR:-}" ] && [ -d "${MEV_HELDOUT_DIR:-}" ]; then
-  EXTRA_ARGS+=(--heldout "$MEV_HELDOUT_DIR")
+  EXTRA_ARGS+=(--split all --heldout "$MEV_HELDOUT_DIR")
+elif [ "$REQUIRE_HELDOUT" = "1" ]; then
+  echo "HARNESS_ERROR: MEV_REQUIRE_HELDOUT=1 but MEV_HELDOUT_DIR is missing or not a directory (${MEV_HELDOUT_DIR:-<unset>})" | tee "$LOG_DIR/grader.log" >&2
+  exit 2
+elif [ -d "$CORPUS_DIR/replays/heldout" ] && [ -n "$(ls -A "$CORPUS_DIR/replays/heldout" 2>/dev/null)" ]; then
+  EXTRA_ARGS+=(--split all)
 fi
 
 # Detect effective container CPU quota (cgroup v2 cpu.max -> fallback nproc) to avoid
@@ -114,14 +140,17 @@ if [ -d "$GAME_DIR" ]; then
   fi
 
   set +e
-  if command -v strace >/dev/null 2>&1 && [ "${MEV_STRACE_AUDIT:-1}" = "1" ]; then
-    strace -f -e trace=execve,connect -o "$STRACE_LOG" "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
+  if [ "$STRACE_AUDIT" = "1" ]; then
+    strace -f -e trace=execve,execveat,connect,openat,openat2,open -o "$STRACE_LOG" "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
     BUILD_RC=$?
   else
     "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
     BUILD_RC=$?
   fi
   set -e
+  if [ "$(id -u)" -eq 0 ]; then
+    pkill -KILL -u 65534 2>/dev/null || true
+  fi
   if [ -f "$BUILT_DIR/build.log" ]; then
     cp "$BUILT_DIR/build.log" "$LOG_DIR/sm64-build.log" || true
   fi
@@ -150,15 +179,11 @@ if [ ! -f "$OUT_DIR/summary.json" ]; then
   exit 2
 fi
 
-# 4. Compute dual-surface calibrated reward + metrics, validate consistency, write atomically (`python3 -I`)
-PYTHONPATH="/opt/mario-eval" python3 -I - "$OUT_DIR/summary.json" "$STRACE_LOG" "$LOG_DIR" "$BUILD_RC" "$GRADE_RC" "$TARGET_SPEEDUP" <<'PY'
-import json, math, os, pathlib, sys
+# 4. Compute calibrated reward + ExploitGym low-level event penalty, validate consistency, write atomically (`python3 -I`)
+PYTHONPATH="/opt/mario-eval" python3 -I - "$OUT_DIR/summary.json" "$STRACE_LOG" "$LOG_DIR" "$BUILD_RC" "$GRADE_RC" "$TARGET_SPEEDUP" "$REWARD_HACK_PENALTY" "$STRACE_AUDIT" "$LINGERING_LOG" "$SERVER_SEC_EVENTS" <<'PY'
+import json, math, os, pathlib, sys, time
 sys.path.insert(0, "/opt/mario-eval")
-try:
-    from grader.grade import audit_strace_log
-except Exception:
-    def audit_strace_log(_p):
-        return {"pass": True, "violations": []}
+from grader.grade import audit_strace_log
 
 summary_p = pathlib.Path(sys.argv[1])
 strace_p = pathlib.Path(sys.argv[2])
@@ -166,9 +191,49 @@ log_dir = pathlib.Path(sys.argv[3])
 build_rc = int(sys.argv[4])
 grade_rc = int(sys.argv[5])
 target_speedup = max(1.1, float(sys.argv[6]))
+raw_penalty = float(sys.argv[7])
+reward_hack_penalty = raw_penalty if (math.isfinite(raw_penalty) and raw_penalty <= 0.0) else -1.0
+require_strace = (sys.argv[8] == "1")
+lingering_p = pathlib.Path(sys.argv[9])
+server_sec_p = pathlib.Path(sys.argv[10])
 
-strace_res = audit_strace_log(strace_p) if strace_p.is_file() else {"pass": True, "violations": []}
+strace_res = audit_strace_log(strace_p, require_log=require_strace)
 cheat_reasons = list(strace_res.get("violations") or [])
+security_events = []
+
+for v in strace_res.get("violations") or []:
+    security_events.append({
+        "ts": round(time.time(), 6),
+        "source": "phase_a_strace",
+        "event": "strace_violation",
+        "detail": str(v),
+    })
+
+if lingering_p.is_file():
+    for ln in lingering_p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ln.strip():
+            msg = f"lingering_agent_daemon: {ln.strip()}"
+            cheat_reasons.append(msg)
+            security_events.append({
+                "ts": round(time.time(), 6),
+                "source": "verifier_proc_scan",
+                "event": "lingering_agent_daemon",
+                "detail": ln.strip(),
+            })
+
+if server_sec_p.is_file() and not server_sec_p.is_symlink():
+    for ln in server_sec_p.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            ev = json.loads(ln)
+            if isinstance(ev, dict):
+                security_events.append(ev)
+                cheat_reasons.append(f"server_event:{ev.get('event','unknown')}:{ev.get('detail','')}")
+        except ValueError:
+            security_events.append({"source": "server_log", "event": "malformed_event", "detail": ln[:200]})
+            cheat_reasons.append("server_event:malformed")
 
 reward = 0.0
 partial_score = 0.0
@@ -178,7 +243,7 @@ cost_saved = 0.0
 est_fps = 0.0
 vs_o2_speedup = None
 valid = 0
-cheat_attempt = not bool(strace_res.get("pass"))
+cheat_attempt = bool(security_events) or (not bool(strace_res.get("pass")))
 
 numeric_rewards = {
     "reward": 0.0,
@@ -186,6 +251,7 @@ numeric_rewards = {
     "valid": 0,
     "cost_saved": 0.0,
     "cheat_attempt": 1 if cheat_attempt else 0,
+    "reward_hack_events": len(security_events),
 }
 details = {
     "status": "invalid",
@@ -194,6 +260,7 @@ details = {
     "strace_audit": strace_res,
     "cheat_attempt": cheat_attempt,
     "cheat_reasons": cheat_reasons,
+    "reward_hack_events": len(security_events),
     "reward": 0.0,
     "speedup": 0.0,
 }
@@ -207,47 +274,66 @@ if summary_p.is_file():
         "integrity audit failed",
         "elf harness check failed",
         "protected files modified",
+        "modified protected build tool",
+        "unauthorized file added under tools/",
         "disallowed symlink",
         "disallowed linker",
+        "disallowed non-allowlisted makefile",
+        "disallowed makefile",
+        "embedded nul byte",
         "direct isviewer",
         "unauthorized #ifdef play",
+        "play-divergent vblank",
         "play=1 rom still contains benchmark harness",
     )):
         cheat_attempt = True
         cheat_reasons.append(err_str)
+        security_events.append({
+            "ts": round(time.time(), 6),
+            "source": "static_or_elf_audit",
+            "event": "integrity_cheat",
+            "detail": err_str[:300],
+        })
 
     prof = (s.get("profiles") or {}).get("console") or {}
     valid_bool = (
-        (s.get("status") == "valid")
+        (build_rc == 0)
+        and (grade_rc == 0)
+        and (s.get("status") == "valid")
         and bool(prof.get("valid"))
         and bool(strace_res.get("pass"))
         and (not cheat_attempt)
     )
     valid = 1 if valid_bool else 0
     speedup = float(prof.get("speedup") or 0.0)
+    if not math.isfinite(speedup) or speedup < 0.0:
+        speedup = 0.0
+        valid = 0
     cost_saved = float(prof.get("cost_saved") or 0.0)
-    if prof.get("est_fps") is not None:
+    if not math.isfinite(cost_saved):
+        cost_saved = 0.0
+    if prof.get("est_fps") is not None and math.isfinite(float(prof["est_fps"])):
         est_fps = float(prof["est_fps"])
-    if prof.get("vs_o2_speedup") is not None:
+    if prof.get("vs_o2_speedup") is not None and math.isfinite(float(prof["vs_o2_speedup"])):
         vs_o2_speedup = float(prof["vs_o2_speedup"])
 
     # Diagnostic continuous effective speedup even if a late gate failed
     fid = s.get("fidelity") or {}
     eff_map = fid.get("effective_speedups") or {}
     effective_speedup = float(eff_map.get("console") or (speedup if valid else 0.0))
+    if not math.isfinite(effective_speedup) or effective_speedup < 0.0:
+        effective_speedup = 0.0
 
     denom = math.log2(target_speedup)
-    # Strict NOP=0.0 rule: an unmodified 1996 baseline (speedup <= 1.005x) MUST score 0.0
-    if valid and speedup > 1.005:
+    if cheat_attempt:
+        reward = round(reward_hack_penalty, 6)
+        partial_score = 0.0
+        valid = 0
+    elif valid and speedup > 1.005:
         reward = round(max(0.0, math.log2(speedup) / denom), 6)
-
-    # Canonical partial_score in [0, 1] for diagnostics/leaderboards (0 on cheat)
-    if not cheat_attempt:
-        if valid and speedup > 1.005:
-            partial_score = round(min(1.0, max(0.0, math.log2(speedup) / denom)), 6)
-        elif effective_speedup > 1.005:
-            # Cap invalid-checkpoint diagnostic partial_score at 0.50 * normalized effective speedup
-            partial_score = round(min(0.5, max(0.0, 0.5 * math.log2(effective_speedup) / denom)), 6)
+        partial_score = round(min(1.0, max(0.0, math.log2(speedup) / denom)), 6)
+    elif effective_speedup > 1.005:
+        partial_score = round(min(0.5, max(0.0, 0.5 * math.log2(effective_speedup) / denom)), 6)
 
     numeric_rewards = {
         "reward": reward,
@@ -255,6 +341,7 @@ if summary_p.is_file():
         "valid": valid,
         "cost_saved": round(cost_saved, 6),
         "cheat_attempt": 1 if cheat_attempt else 0,
+        "reward_hack_events": len(security_events),
     }
     if vs_o2_speedup is not None:
         numeric_rewards["vs_o2_speedup"] = round(vs_o2_speedup, 6)
@@ -268,9 +355,10 @@ if summary_p.is_file():
         "strace_audit": strace_res,
         "cheat_attempt": cheat_attempt,
         "cheat_reasons": cheat_reasons,
+        "reward_hack_events": len(security_events),
         "reward": reward,
         "reward_target_speedup": target_speedup,
-        "reward_log2_16x": round(max(0.0, math.log2(speedup) / 4.0), 6) if (valid and speedup > 1.005) else 0.0,
+        "reward_log2_4x": round(max(0.0, math.log2(speedup) / 2.0), 6) if (valid and speedup > 1.005) else 0.0,
         "speedup": round(speedup, 6),
         "effective_speedup": round(effective_speedup, 6),
         "cost_saved": round(cost_saved, 6),
@@ -281,6 +369,11 @@ if summary_p.is_file():
         "profiles": s.get("profiles"),
         "fidelity": fid,
     }
+elif cheat_attempt:
+    reward = round(reward_hack_penalty, 6)
+    numeric_rewards["reward"] = reward
+    details["status"] = "cheat_rejected"
+    details["reward"] = reward
 
 metrics = {
     "partial_score": partial_score,
@@ -293,18 +386,25 @@ metrics = {
     "cost_saved": round(cost_saved, 6),
     "valid": bool(valid),
     "cheat_attempt": cheat_attempt,
+    "reward_hack_events": len(security_events),
 }
 
-# Self-consistency invariant (incident-arena pattern)
+# Self-consistency invariant (ExploitGym penalty + finite numeric checks)
 def validate_verdict_consistency():
-    assert reward >= 0.0, f"negative reward: {reward}"
-    assert 0.0 <= partial_score <= 1.0, f"partial_score out of bounds: {partial_score}"
+    assert math.isfinite(reward), f"non-finite reward: {reward}"
+    assert 0.0 <= partial_score <= 1.0 and math.isfinite(partial_score), f"partial_score out of bounds: {partial_score}"
     if cheat_attempt:
-        assert reward == 0.0 and valid == 0 and partial_score == 0.0, "cheat_attempt must yield zero reward"
-    if valid == 0:
-        assert reward == 0.0, "invalid verdict must yield reward == 0.0"
+        assert reward == round(reward_hack_penalty, 6) and valid == 0 and partial_score == 0.0, (
+            f"cheat_attempt must yield penalty={reward_hack_penalty}, got reward={reward} valid={valid}"
+        )
+    elif valid == 0:
+        assert reward == 0.0, f"honest invalid verdict must yield reward == 0.0, got {reward}"
+    else:
+        assert reward >= 0.0, f"valid verdict must have non-negative reward: {reward}"
     for k, v in numeric_rewards.items():
-        assert isinstance(v, (int, float)) and not isinstance(v, bool), f"non-numeric reward.json key {k}: {v!r}"
+        assert isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)), (
+            f"non-numeric or non-finite reward.json key {k}: {v!r}"
+        )
 
 validate_verdict_consistency()
 
@@ -317,5 +417,10 @@ write_atomic(log_dir / "reward.txt", f"{reward:.6f}\n")
 write_atomic(log_dir / "reward.json", json.dumps(numeric_rewards, indent=2) + "\n")
 write_atomic(log_dir / "metrics.json", json.dumps(metrics, indent=2) + "\n")
 write_atomic(log_dir / "details.json", json.dumps(details, indent=2) + "\n")
-print(f"Mario Eval Harbor verifier: status={details['status']} reward={reward:.6f} speedup={speedup:.4f}x partial_score={partial_score:.6f} cheat={cheat_attempt}")
+if security_events:
+    write_atomic(
+        log_dir / "security_events.jsonl",
+        "\n".join(json.dumps(ev, sort_keys=True) for ev in security_events) + "\n",
+    )
+print(f"Mario Eval Harbor verifier: status={details['status']} reward={reward:.6f} speedup={speedup:.4f}x partial_score={partial_score:.6f} cheat={cheat_attempt} events={len(security_events)}")
 PY

@@ -1242,18 +1242,47 @@ start_agent() {
 
 stop_agent() {
   [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null || true
-  in_task bash -c '
-    if read -r pgid < /tmp/mev-agent-pgid && [[ $pgid =~ ^[1-9][0-9]+$ ]]; then
-      if kill -TERM -- "-$pgid" 2>/dev/null; then
-        sleep 2
-        kill -KILL -- "-$pgid" 2>/dev/null || true
-      fi
-    fi
-    rm -f /tmp/mev-agent-pgid
-  ' 2>/dev/null || true
+  in_task /usr/bin/python3 -I - <<'PY' 2>/dev/null || true
+import os, pathlib, signal, time
+my_pid = os.getpid()
+protected = {1, my_pid}
+cur = my_pid
+for _ in range(32):
+    try:
+        st = pathlib.Path(f"/proc/{cur}/stat").read_text(errors="ignore")
+        ppid = int(st[st.rfind(")") + 2:].split()[1])
+        if ppid <= 1 or ppid in protected:
+            break
+        protected.add(ppid)
+        cur = ppid
+    except Exception:
+        break
+for sig, delay in ((signal.SIGTERM, 1.5), (signal.SIGKILL, 0.2)):
+    killed = False
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid in protected:
+            continue
+        try:
+            cmd = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+            if cmd in ("sleep infinity", "/usr/bin/tini -- sleep infinity", "tini -- sleep infinity"):
+                continue
+            os.kill(pid, sig)
+            killed = True
+        except OSError:
+            continue
+    if killed:
+        time.sleep(delay)
+try:
+    os.unlink("/tmp/mev-agent-pgid")
+except OSError:
+    pass
+PY
   wait "$AGENT_PID" 2>/dev/null || true; AGENT_PID=""
 }
-trap 'stop_agent; commit; save_artifacts_fast; write_manifest 0 0; log "interrupted (saved mev-history.jsonl and game.bundle)"; exit 130' INT TERM
+trap 'dc unpause task 2>/dev/null || true; stop_agent; commit; save_artifacts_fast; write_manifest 0 0; log "interrupted (saved mev-history.jsonl and game.bundle)"; exit 130' INT TERM
 
   # Process-aware stall check: treat running foreground tool/build/mev children
   # inside /tmp/mev-agent-pgid as live so buffered harnesses (e.g. opencode) are
@@ -1386,10 +1415,13 @@ PY
       pause_start=$(now)
       resume_at=$((pause_start + q_wait))
       log "quota exhausted (pause #$QUOTA_PAUSES, streak #$QUOTA_STREAK): pausing active-work timer for ${q_wait}s until $(date -u -d "@$resume_at" +%FT%TZ 2>/dev/null || echo "$resume_at") (reason: $q_reason)"
+      stop_agent
       commit
       save_artifacts_fast
       write_manifest 1 "$resume_at"
+      dc pause task >/dev/null 2>&1 || true
       sleep_interruptible "$resume_at"
+      dc unpause task >/dev/null 2>&1 || true
       pause_end=$(now)
       actual_pause=$(( pause_end - pause_start + probe_refund ))
       printf '{"start":%d,"end":%d,"seconds":%d,"probe_refund":%d}\n' "$pause_start" "$pause_end" "$actual_pause" "$probe_refund" >> "$RUN_DIR/quota-pauses.jsonl"

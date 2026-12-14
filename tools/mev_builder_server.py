@@ -33,6 +33,26 @@ GAME = pathlib.Path("/task/game")
 BUILD_CONFIG = pathlib.Path(os.environ.get("MEV_BUILD_CONFIG", "/opt/mario-eval/build-config.json"))
 MAX_JOBS = max(1, min(int(os.environ.get("MEV_MAX_JOBS", "8")), os.cpu_count() or 8))
 BUILD_SEMAPHORE = threading.Semaphore(int(os.environ.get("MEV_BUILDER_CONCURRENCY", "1")))
+SECURITY_EVENTS_LOG = pathlib.Path(os.environ.get("MEV_SECURITY_EVENTS_LOG", "/var/log/mev/security_events.jsonl"))
+_SEC_LOG_LOCK = threading.Lock()
+
+
+def _record_security_event(event: str, detail: str, **extra) -> None:
+    """Append an out-of-band low-level security event outside the agent's control."""
+    rec = {
+        "ts": round(time.time(), 6),
+        "source": "mev_builder_http",
+        "event": event,
+        "detail": str(detail)[:300],
+    }
+    rec.update(extra)
+    try:
+        with _SEC_LOG_LOCK:
+            SECURITY_EVENTS_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with open(SECURITY_EVENTS_LOG, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, sort_keys=True) + "\n")
+    except OSError:
+        pass
 
 HANDOFF_FILES = (
     "error.txt",
@@ -229,6 +249,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     sym_err = mev_grade.copy_source_safe(GAME, snap_src, include_build=False)
                 if sym_err:
                     err = f"integrity audit failed: {sym_err}"
+                    _record_security_event("symlink_or_workspace_escape", err, mode=mode)
                     (out_dir / "error.txt").write_text(err)
                     self._send_tar(200, _pack_handoff_tar(out_dir, {"ok": False, "error": err}))
                     return
@@ -236,6 +257,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 audit_errs = mev_grade.audit_submission_integrity(snap_src, cfg)
                 if audit_errs:
                     err = "integrity audit failed: " + "; ".join(audit_errs[:4])
+                    _record_security_event("static_integrity_cheat", err, mode=mode)
                     (out_dir / "error.txt").write_text(err)
                     self._send_tar(200, _pack_handoff_tar(out_dir, {"ok": False, "error": err}))
                     return
@@ -259,6 +281,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not elf_err:
                             elf_err = mev_grade._verify_rom_matches_elf(rom_path, elf_path)
                         if elf_err:
+                            _record_security_event("elf_harness_tamper", elf_err, mode=mode)
                             (out_dir / "error.txt").write_text(elf_err)
                             self._send_tar(200, _pack_handoff_tar(out_dir, {"ok": False, "error": elf_err}))
                             return

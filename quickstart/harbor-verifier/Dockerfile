@@ -26,7 +26,9 @@ FROM ${BUILDER_IMAGE} AS builder_src
 FROM ${GRADER_IMAGE}
 
 USER root
-RUN mkdir -p /opt/mario-eval/harness /task/game /tests
+RUN apt-get update && apt-get install -y --no-install-recommends strace \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/mario-eval/harness /task/game /tests
 COPY --from=core_src --chown=root:root /opt/mario-eval/harness /opt/mario-eval/harness
 COPY --from=builder_src --chown=root:root /opt/mario-eval/build-config.json /opt/mario-eval/build-config.json
 COPY --chown=root:root harbor/mario-eval/tests/ /tests/

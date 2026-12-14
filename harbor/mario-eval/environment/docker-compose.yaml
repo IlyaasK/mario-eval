@@ -19,6 +19,11 @@ services:
     pull_policy: never
     user: "1000:1000"
     working_dir: /task/game
+    cap_drop: [ALL]
+    pids_limit: 512
+    mem_limit: 8g
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=2g
     security_opt:
       - no-new-privileges:true
     environment:

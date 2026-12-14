@@ -127,10 +127,21 @@ def test_p0_1_fail_closed_isv_handoff():
             raise AssertionError("load_submission_build accepted empty built.isv.json")
         except grade.GraderError as exc:
             assert "empty" in str(exc)
+        # Missing obs_vaddr must fail closed for sm64
         (td / "built.isv.json").write_text(json.dumps({"ranges": ["80246000:80246080"]}))
+        try:
+            grade.load_submission_build(td, cfg=CFG)
+            raise AssertionError("load_submission_build accepted built.isv.json missing obs_vaddr")
+        except grade.GraderError as exc:
+            assert "obs_vaddr" in str(exc)
+        (td / "built.isv.json").write_text(json.dumps({
+            "ranges": ["80246000:80246080"],
+            "obs_vaddr": "8033b000",
+            "au_range": "80246100:80246200",
+        }))
         rom, err = grade.load_submission_build(td, cfg=CFG)
         assert rom == td / "built.z64" and err is None
-        print("PASS: P0-1 fail-closed built.isv.json enforcement verified")
+        print("PASS: P0-1 fail-closed built.isv.json (ranges + obs_vaddr + au_range) enforcement verified")
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

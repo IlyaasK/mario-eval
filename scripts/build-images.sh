@@ -223,8 +223,9 @@ import json, pathlib, sys
 d = json.loads(pathlib.Path(sys.argv[1]).read_text())
 keep = (
     "version", "target", "contract", "rom", "elf", "build_cmd", "play_build_cmd",
-    "play_rom", "protected_files", "allowed_play_guards", "protected_play_blocks",
-    "elf_harness_check", "idle_symbols", "max_rom_bytes", "build_timeout_s",
+    "play_rom", "protected_files", "protected_tools_sha256", "allowed_play_guards",
+    "protected_play_blocks", "elf_harness_check", "idle_symbols", "max_rom_bytes",
+    "build_timeout_s",
 )
 out = {k: d[k] for k in keep if k in d}
 pathlib.Path(sys.argv[2]).write_text(json.dumps(out, indent=2) + "\n")

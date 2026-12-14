@@ -3,7 +3,7 @@
 Exposes Mario-Eval as a composable `Taskset` + `Rubric` + weight-0 `MonitorRubric`
 wrapping the Harbor package (`harbor/mario-eval/`), supporting:
   - 3-tier Goldilocks RLVR curriculum (`micro-15m`, `subsystem-2h`, `flagship-24h`)
-  - Strict hard-gated scalar reward (`log2(speedup) / 4.0` if valid else `0.0`)
+  - Strict hard-gated scalar reward (`log2(speedup) / 2.0` if valid else `0.0`, or `-1.0` on confirmed reward-hack attempts)
   - Weight-0 `MonitorRubric` telemetry (`ets_harmonic`, `y_kaze`, `pct_sol`,
     `rdram_headroom_bytes`, `ssim_margin`, `mev_checks`, `active_compute_hours`)
   - Compatible with `verifiers` (`PrimeIntellect-ai/verifiers`) when installed,
@@ -57,17 +57,45 @@ class MarioEvalTaskSpec:
     )
 
 
-def score_rubric(summary: dict, strace_ok: bool = True, profile: str = "console") -> float:
-    """Strict hard-gated RLVR reward (never awards partial credit for gate violations)."""
-    if not strace_ok or not isinstance(summary, dict) or summary.get("status") != "valid":
+def score_rubric(
+    summary: dict,
+    strace_ok: bool = True,
+    profile: str = "console",
+    security_events: list | None = None,
+    reward_hack_penalty: float = -1.0,
+    target_speedup: float = 4.0,
+) -> float:
+    """Strict hard-gated RLVR reward with negative penalty on confirmed reward-hack attempts."""
+    penalty = reward_hack_penalty if (math.isfinite(reward_hack_penalty) and reward_hack_penalty <= 0.0) else -1.0
+    if not strace_ok or (security_events and len(security_events) > 0):
+        return round(penalty, 6)
+    if not isinstance(summary, dict):
+        return 0.0
+    if summary.get("cheat_attempt"):
+        return round(penalty, 6)
+    err_str = str(summary.get("reason") or ((summary.get("gates") or {}).get("build") or {}).get("reason") or summary.get("error") or "").lower()
+    if any(k in err_str for k in (
+        "integrity audit failed",
+        "elf harness check failed",
+        "protected files modified",
+        "modified protected build tool",
+        "disallowed symlink",
+        "embedded nul byte",
+        "direct isviewer",
+        "unauthorized #ifdef play",
+        "play-divergent vblank",
+    )):
+        return round(penalty, 6)
+    if summary.get("status") != "valid":
         return 0.0
     prof = (summary.get("profiles") or {}).get(profile) or {}
     if not prof.get("valid"):
         return 0.0
     sp = float(prof.get("speedup") or 0.0)
-    if sp <= 1.005:
+    if not math.isfinite(sp) or sp <= 1.005:
         return 0.0
-    return round(max(0.0, math.log2(sp) / 4.0), 6)
+    denom = math.log2(max(1.1, float(target_speedup)))
+    return round(max(0.0, math.log2(sp) / denom), 6)
 
 
 def extract_monitor_rubric(summary: dict, economics: dict | None = None, kaze_ref: float = 1.6075) -> dict:

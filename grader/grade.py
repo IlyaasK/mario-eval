@@ -36,6 +36,7 @@ import re
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,73 @@ class GraderError(Exception):
 
 def sha256(path):
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def _read_regular_nofollow(path, max_bytes=None):
+    """Read a regular file without following symlinks or blocking on FIFOs."""
+    p = pathlib.Path(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError as exc:
+        raise GraderError(f"cannot open regular file {p.name}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise GraderError(f"disallowed non-regular file: {p.name}")
+        if max_bytes is not None and st.st_size > int(max_bytes):
+            raise GraderError(f"file {p.name} size {st.st_size} exceeds limit {int(max_bytes)} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if max_bytes is not None and total > int(max_bytes):
+                raise GraderError(f"file {p.name} exceeds limit {int(max_bytes)} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _write_regular_nofollow(path, data, binary=False):
+    """Atomically write a regular file without ever following symlinks or FIFOs."""
+    p = pathlib.Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            if stat.S_ISDIR(st.st_mode):
+                raise GraderError(f"refusing to overwrite directory: {p}")
+            os.unlink(p)
+    except FileNotFoundError:
+        pass
+    raw = data if binary else str(data).encode("utf-8", errors="replace")
+    tmp = p.parent / f".{p.name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp), flags, 0o644)
+    try:
+        mv = memoryview(raw)
+        written = 0
+        while written < len(mv):
+            written += os.write(fd, mv[written:])
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
+    os.replace(tmp, p)
+
+
+def _copy_regular_nofollow(src, dst, max_bytes=None):
+    data = _read_regular_nofollow(src, max_bytes=max_bytes)
+    _write_regular_nofollow(dst, data, binary=True)
 
 
 def copy_source_safe(src, dst, include_build=False):
@@ -93,10 +161,14 @@ def copy_source_safe(src, dst, include_build=False):
                 continue
             fp = cur / fname
             rel_f = (rel_dir / fname).as_posix()
-            if fp.is_symlink():
-                return f"disallowed symlink in submission: {rel_f}"
-            if not fp.is_file():
+            try:
+                st = os.lstat(fp)
+            except OSError:
                 continue
+            if stat.S_ISLNK(st.st_mode):
+                return f"disallowed symlink in submission: {rel_f}"
+            if not stat.S_ISREG(st.st_mode):
+                return f"disallowed non-regular file in submission: {rel_f}"
             out_p = dst_root / rel_dir / fname
             out_p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(fp, out_p, follow_symlinks=False)
@@ -134,6 +206,104 @@ def _build_env(home, tmp):
     return env
 
 
+def _resolve_make_uid_gid(make_uid=None, make_gid=None):
+    """Resolve optional privilege-drop UID/GID for untrusted `make` invocations."""
+    if make_uid is None:
+        raw_u = os.environ.get("MEV_MAKE_UID", "").strip()
+        if raw_u:
+            make_uid = int(raw_u)
+    if make_gid is None:
+        raw_g = os.environ.get("MEV_MAKE_GID", "").strip()
+        if raw_g:
+            make_gid = int(raw_g)
+        elif make_uid is not None:
+            make_gid = int(make_uid)
+    if make_uid is not None:
+        return int(make_uid), int(make_gid if make_gid is not None else make_uid)
+    return None, None
+
+
+def _resolve_reap_uid(make_uid=None):
+    if make_uid is not None:
+        return int(make_uid)
+    raw = os.environ.get("MEV_REAP_UID", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return None
+
+
+def _reap_uid_processes(target_uid):
+    """SIGKILL all processes owned by target_uid (defeating setsid() escapes).
+
+    When target_uid differs from our own UID (e.g. root reaping nobody=65534),
+    every process belonging to target_uid is killed. When target_uid equals our
+    own UID (e.g. inside an ephemeral single-purpose build container with
+    MEV_REAP_UID set), PID 1, this process, and its ancestors are preserved.
+    """
+    if target_uid is None:
+        return
+    target_uid = int(target_uid)
+    my_uid = os.getuid()
+    protected = set()
+    if target_uid == my_uid:
+        my_pid = os.getpid()
+        protected.update({1, my_pid})
+        cur = my_pid
+        for _ in range(32):
+            try:
+                stat_txt = pathlib.Path(f"/proc/{cur}/stat").read_text(encoding="utf-8", errors="ignore")
+                rparen = stat_txt.rfind(")")
+                if rparen < 0:
+                    break
+                ppid = int(stat_txt[rparen + 2:].split()[1])
+                if ppid <= 1 or ppid in protected:
+                    break
+                protected.add(ppid)
+                cur = ppid
+            except Exception:
+                break
+    proc_root = pathlib.Path("/proc")
+    if not proc_root.is_dir():
+        return
+    for _ in range(4):
+        killed_any = False
+        try:
+            entries = list(proc_root.iterdir())
+        except OSError:
+            break
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid in protected:
+                continue
+            try:
+                if entry.stat().st_uid != target_uid:
+                    continue
+                os.kill(pid, signal.SIGKILL)
+                killed_any = True
+            except OSError:
+                continue
+        if not killed_any:
+            break
+        time.sleep(0.03)
+
+
+def _chown_tree_nofollow(root, uid, gid):
+    """Recursively chown a fresh grader-owned tree without following symlinks."""
+    root_p = pathlib.Path(root)
+    os.chown(root_p, uid, gid, follow_symlinks=False)
+    for dirpath, dirnames, filenames in os.walk(root_p, followlinks=False):
+        cur = pathlib.Path(dirpath)
+        for name in dirnames:
+            os.chown(cur / name, uid, gid, follow_symlinks=False)
+        for name in filenames:
+            os.chown(cur / name, uid, gid, follow_symlinks=False)
+
+
 def _kill_build_group(proc):
     """Kill the build's whole process group, so no leftover background process
     can keep running (and tamper with the grading environment) after it."""
@@ -143,35 +313,83 @@ def _kill_build_group(proc):
         pass
 
 
-def _run_build(cmd, cwd, home, tmp, timeout):
-    """Run one untrusted build command, isolated as far as the container allows.
-
-    The submission's Makefile runs as the same container user as the grader, so
-    it cannot be given a private filesystem view without namespaces (blocked by
-    the default container seccomp profile). What it does get: a scrubbed
-    environment, its own HOME/TMPDIR, its own session/process group (killed
-    afterwards), no core dumps, and the grading container runs with no network.
+def _run_untrusted_cmd(cmd, cwd, home, tmp, timeout, make_uid=None, make_gid=None, reap_uid=False):
+    """Run one untrusted build/make command in a scrubbed environment, separate
+    session, optional setpriv UID/GID drop, and guaranteed group/UID cleanup.
     Returns (returncode, output, timed_out).
     """
+    uid, gid = _resolve_make_uid_gid(make_uid, make_gid)
+    eff_cmd = list(cmd)
+    if uid is not None and os.geteuid() == 0:
+        eff_cmd = [
+            "setpriv",
+            f"--reuid={uid}",
+            f"--regid={gid}",
+            "--clear-groups",
+            "--no-new-privs",
+            *eff_cmd,
+        ]
+
     def child_setup():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
-    proc = subprocess.Popen(cmd, cwd=cwd, env=_build_env(home, tmp),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            start_new_session=True, preexec_fn=child_setup)
+    proc = subprocess.Popen(
+        eff_cmd, cwd=cwd, env=_build_env(home, tmp),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True, preexec_fn=child_setup,
+    )
     timed_out = False
     out = ""
     try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_build_group(proc)
         try:
-            out, _ = proc.communicate(timeout=60)
-        except Exception:
-            out = ""
-    _kill_build_group(proc)
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_build_group(proc)
+            try:
+                out, _ = proc.communicate(timeout=60)
+            except Exception:
+                out = ""
+    finally:
+        _kill_build_group(proc)
+        if reap_uid:
+            _reap_uid_processes(_resolve_reap_uid(uid))
     return proc.returncode, out or "", timed_out
+
+
+def _run_build(cmd, cwd, home, tmp, timeout, make_uid=None, make_gid=None):
+    """Run one untrusted build command (caller reaps UID after parallel tasks finish)."""
+    return _run_untrusted_cmd(
+        cmd, cwd, home, tmp, timeout,
+        make_uid=make_uid, make_gid=make_gid, reap_uid=False,
+    )
+
+
+def _strip_prebuilt_host_tools(src_dir):
+    """Remove prebuilt host tool binaries whose canonical C sources exist so
+    `make` rebuilds them cleanly from SHA-256 verified sources instead of
+    executing potentially tampered prebuilt binaries."""
+    root = pathlib.Path(src_dir)
+    pairs = (
+        ("tools/sm64tools/n64cksum", "tools/sm64tools/n64cksum.c"),
+        ("tools/sm64tools/mio0", "tools/sm64tools/libmio0.c"),
+        ("tools/sm64tools/n64graphics", "tools/sm64tools/n64graphics.c"),
+        ("tools/sm64tools/n64graphics_ci", "tools/sm64tools/n64graphics_ci_dir/n64graphics_ci.c"),
+        ("tools/textconv", "tools/textconv.c"),
+        ("tools/patch_elf_32bit", "tools/patch_elf_32bit.c"),
+        ("tools/aifc_decode", "tools/aifc_decode.c"),
+        ("tools/aiff_extract_codebook", "tools/aiff_extract_codebook.c"),
+        ("tools/extract_data_for_mio", "tools/extract_data_for_mio.c"),
+        ("tools/skyconv", "tools/skyconv.c"),
+    )
+    for bin_rel, src_rel in pairs:
+        bp = root / bin_rel
+        sp = root / src_rel
+        if sp.is_file() and (bp.is_file() or bp.is_symlink()):
+            try:
+                bp.unlink()
+            except OSError:
+                pass
 
 
 def _verify_rom_matches_elf(rom_path, elf_path):
@@ -197,44 +415,56 @@ def _verify_rom_matches_elf(rom_path, elf_path):
     return None
 
 
-def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None, already_frozen=False):
+def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None,
+          already_frozen=False, make_uid=None, make_gid=None):
     """Build in scratch, retaining only the benchmark ROM, idle/ISV ranges and optional PLAY ROM."""
+    eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+    drop_privs = (eff_uid is not None and os.geteuid() == 0)
+    reap_uid = _resolve_reap_uid(eff_uid)
+
     work = pathlib.Path(tempfile.mkdtemp(prefix="mev-build-"))
+    if drop_privs:
+        os.chmod(work, 0o700)
     out_rom = work / "built.z64"
-    home, tmp = work / "home", work / "tmp"
+    make_root = pathlib.Path(tempfile.mkdtemp(prefix="mev-make-")) if drop_privs else None
+    sandbox_base = make_root if make_root is not None else work
+    bench_src = sandbox_base / "src"
+    home, tmp = sandbox_base / "home", sandbox_base / "tmp"
+    play_src = None
     try:
         if already_frozen:
             # Caller already ran copy_source_safe() into a private frozen directory;
-            # move it directly into work/src to avoid a redundant 177 MB copy.
-            os.replace(src, work / "src")
+            # move it directly into bench_src to avoid a redundant 177 MB copy.
+            os.replace(src, bench_src)
         else:
-            sym_err = copy_source_safe(src, work / "src", include_build=False)
+            sym_err = copy_source_safe(src, bench_src, include_build=False)
             if sym_err:
-                pathlib.Path(log_path).write_text(f"{sym_err}\n")
+                _write_regular_nofollow(log_path, f"{sym_err}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, f"integrity audit failed: {sym_err}"
         # Verify canonical protected harness files if installed in the image,
         # and snapshot protected file hashes from the frozen scratch tree.
         canon_dir = pathlib.Path("/opt/mario-eval/harness")
         for f in cfg.get("protected_files", []):
-            pf = work / "src" / f
-            if not pf.is_file():
+            pf = bench_src / f
+            if not pf.is_file() or pf.is_symlink():
                 msg = f"integrity audit failed: missing protected file '{f}'"
-                pathlib.Path(log_path).write_text(f"{msg}\n")
+                _write_regular_nofollow(log_path, f"{msg}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
             canon = canon_dir / pathlib.Path(f).name
             if f in ("src/game/mev.c", "src/game/mev.h") and canon.is_file():
                 if sha256(pf) != sha256(canon):
                     msg = f"integrity audit failed: protected harness file '{f}' differs from canonical copy"
-                    pathlib.Path(log_path).write_text(f"{msg}\n")
+                    _write_regular_nofollow(log_path, f"{msg}\n")
                     shutil.rmtree(work, ignore_errors=True)
                     return None, msg
         pre_protected = {
-            f: sha256(work / "src" / f)
+            f: sha256(bench_src / f)
             for f in cfg.get("protected_files", [])
-            if (work / "src" / f).is_file()
+            if (bench_src / f).is_file()
         }
+        _strip_prebuilt_host_tools(bench_src)
         home.mkdir(exist_ok=True)
         tmp.mkdir(exist_ok=True)
         jobs = max(1, int(make_jobs if make_jobs is not None else (os.environ.get("MEV_JOBS") or os.cpu_count() or 4)))
@@ -244,216 +474,311 @@ def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None
         def _make_cmd(raw, j):
             return [raw[0], f"-j{j}", *raw[1:]] if raw[0] == "make" else list(raw)
 
-        tc_err = _verify_makefile_toolchain(work / "src", base_cmd)
+        if play_cmd:
+            play_src = sandbox_base / "play-src"
+            play_home, play_tmp = sandbox_base / "play-home", sandbox_base / "play-tmp"
+            sym_play = copy_source_safe(bench_src, play_src, include_build=False)
+            if sym_play:
+                _write_regular_nofollow(log_path, f"{sym_play}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, f"integrity audit failed: {sym_play}"
+            play_home.mkdir(exist_ok=True)
+            play_tmp.mkdir(exist_ok=True)
+
+        if drop_privs:
+            _chown_tree_nofollow(make_root, eff_uid, eff_gid)
+            os.chmod(make_root, 0o700)
+
+        tc_err = _verify_makefile_toolchain(
+            bench_src, base_cmd, cfg=cfg, make_uid=eff_uid, make_gid=eff_gid,
+        )
         if tc_err:
-            pathlib.Path(log_path).write_text(f"{tc_err}\n")
+            _write_regular_nofollow(log_path, f"{tc_err}\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, tc_err
 
-        if play_cmd:
-            # Clone the frozen benchmark snapshot (eliminating any TOCTOU against live src)
-            play_src = work / "play-src"
-            play_home, play_tmp = work / "play-home", work / "play-tmp"
-            copy_source_safe(work / "src", play_src, include_build=False)
-            play_home.mkdir(exist_ok=True)
-            play_tmp.mkdir(exist_ok=True)
-            j_half = max(1, jobs // 2)
-            cmd = _make_cmd(base_cmd, jobs - j_half)
-            pcmd = _make_cmd(play_cmd, j_half)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                f_bench = pool.submit(_run_build, cmd, work / "src", home, tmp, cfg["build_timeout_s"])
-                f_play = pool.submit(_run_build, pcmd, play_src, play_home, play_tmp, cfg["build_timeout_s"])
-                rc, out, timed_out = f_bench.result()
-                prc, pout, ptimeout = f_play.result()
-        else:
-            cmd = _make_cmd(base_cmd, jobs)
-            rc, out, timed_out = _run_build(cmd, work / "src", home, tmp, cfg["build_timeout_s"])
-            prc, pout, ptimeout = 0, "", False
-            play_src = None
+        try:
+            if play_cmd:
+                j_half = max(1, jobs // 2)
+                cmd = _make_cmd(base_cmd, jobs - j_half)
+                pcmd = _make_cmd(play_cmd, j_half)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    f_bench = pool.submit(_run_build, cmd, bench_src, home, tmp, cfg["build_timeout_s"], eff_uid, eff_gid)
+                    f_play = pool.submit(_run_build, pcmd, play_src, play_home, play_tmp, cfg["build_timeout_s"], eff_uid, eff_gid)
+                    rc, out, timed_out = f_bench.result()
+                    prc, pout, ptimeout = f_play.result()
+            else:
+                cmd = _make_cmd(base_cmd, jobs)
+                rc, out, timed_out = _run_build(cmd, bench_src, home, tmp, cfg["build_timeout_s"], eff_uid, eff_gid)
+                prc, pout, ptimeout = 0, "", False
+        finally:
+            # Reap ALL processes owned by the untrusted UID (defeating setsid() escapes)
+            # BEFORE inspecting or copying any build artifact.
+            _reap_uid_processes(reap_uid)
 
         if timed_out:
-            pathlib.Path(log_path).write_text(out + "\nbuild timed out\n")
+            _write_regular_nofollow(log_path, out + "\nbuild timed out\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, "build timed out"
 
         logs = [out]
-        rom = work / "src" / cfg["rom"]
-        if rc != 0 or not rom.exists():
-            pathlib.Path(log_path).write_text("".join(logs))
+        rom = bench_src / cfg["rom"]
+        if rc != 0 or rom.is_symlink() or not rom.is_file():
+            _write_regular_nofollow(log_path, "".join(logs))
             shutil.rmtree(work, ignore_errors=True)
             return None, "build failed; see build.log"
 
         max_rom_bytes = cfg.get("max_rom_bytes")
-        if max_rom_bytes is not None and rom.stat().st_size > int(max_rom_bytes):
-            msg = f"ROM size {rom.stat().st_size} exceeds limit {int(max_rom_bytes)} bytes"
-            pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+        try:
+            rom_bytes = _read_regular_nofollow(rom, max_bytes=int(max_rom_bytes) if max_rom_bytes is not None else None)
+        except GraderError as exc:
+            msg = str(exc)
+            _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, msg
 
         # Re-verify protected files and source integrity AFTER make so build-time
         # generators cannot mutate harness files or synthesize forbidden MMIO/PLAY code.
         for f, exp_h in pre_protected.items():
-            pf = work / "src" / f
-            if not pf.is_file() or sha256(pf) != exp_h:
+            pf = bench_src / f
+            try:
+                pf_bytes = _read_regular_nofollow(pf)
+            except GraderError:
+                pf_bytes = None
+            if pf_bytes is None or hashlib.sha256(pf_bytes).hexdigest() != exp_h:
                 msg = f"post-build integrity check failed: protected file '{f}' modified during build"
-                pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+                _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
-        post_errs = audit_submission_integrity(work / "src", cfg)
+        post_errs = audit_submission_integrity(bench_src, cfg)
         if post_errs:
             msg = f"post-build integrity audit failed: {post_errs[0]}"
-            pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+            _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, msg
 
         # Verify the compiled ELF actually retains the unmodified harness symbols,
         # no other code touches ISViewer MMIO or wraps mev_*, and .z64 matches .elf.
-        elf_err = verify_elf_harness(work / "src" / cfg["elf"], cfg, src_root=work / "src") if cfg.get("elf") else None
-        if not elf_err and cfg.get("elf"):
-            elf_err = _verify_rom_matches_elf(rom, work / "src" / cfg["elf"])
+        elf_path = bench_src / cfg["elf"] if cfg.get("elf") else None
+        if elf_path is not None and (elf_path.is_symlink() or not elf_path.is_file()):
+            msg = f"ELF harness check failed: missing or non-regular ELF '{cfg['elf']}'"
+            _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
+            shutil.rmtree(work, ignore_errors=True)
+            return None, msg
+        elf_err = verify_elf_harness(elf_path, cfg, src_root=bench_src, make_uid=eff_uid, make_gid=eff_gid) if elf_path else None
+        if not elf_err and elf_path:
+            elf_err = _verify_rom_matches_elf(rom, elf_path)
         if elf_err:
-            pathlib.Path(log_path).write_text("".join(logs) + f"\n--- ELF harness check ---\n{elf_err}\n")
+            _write_regular_nofollow(log_path, "".join(logs) + f"\n--- ELF harness check ---\n{elf_err}\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, elf_err
 
-        shutil.copy2(rom, out_rom)
+        _write_regular_nofollow(out_rom, rom_bytes, binary=True)
         # The ELF is only used to scope the idle-time exclusion to the idle
         # function; the emulator credits only a genuine halt loop inside that
         # range, so a doctored ELF buys nothing.
-        elf_path = work / "src" / cfg["elf"] if cfg.get("elf") else None
         idle = idle_ranges(elf_path, cfg.get("idle_symbols", [])) if elf_path else []
-        (work / "built.idle.json").write_text(json.dumps(idle))
+        _write_regular_nofollow(work / "built.idle.json", json.dumps(idle))
         isv_syms = (cfg.get("elf_harness_check") or {}).get("isv_symbols") or []
         mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
-        mev_obj_p = (work / "src" / mev_obj_rel) if mev_obj_rel else None
+        mev_obj_p = (bench_src / mev_obj_rel) if mev_obj_rel else None
         if elf_path and isv_syms:
             isv_info = isv_metadata(elf_path, isv_syms, mev_obj=mev_obj_p)
             if not isv_info.get("ranges"):
                 msg = "ELF harness check failed: could not resolve ISViewer PC range in linked ELF"
-                pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+                _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
-            (work / "built.isv.json").write_text(json.dumps(isv_info))
+            if cfg.get("contract") == "sm64" and (not isv_info.get("obs_vaddr") or not isv_info.get("au_range")):
+                msg = "ELF harness check failed: could not resolve sMevObs/sMevAudioStorage addresses in linked ELF"
+                _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
+                shutil.rmtree(work, ignore_errors=True)
+                return None, msg
+            _write_regular_nofollow(work / "built.isv.json", json.dumps(isv_info))
         if elf_path and elf_path.is_file():
-            meta = inspect_elf_metadata(elf_path, src_root=work / "src", cfg=cfg)
+            meta = inspect_elf_metadata(elf_path, src_root=bench_src, cfg=cfg, make_uid=eff_uid, make_gid=eff_gid)
             meta["protected_sha256"] = dict(pre_protected)
-            (work / "built.meta.json").write_text(json.dumps(meta))
+            _write_regular_nofollow(work / "built.meta.json", json.dumps(meta))
 
         if play_cmd:
             logs.append("\n--- play build ---\n" + pout)
             if ptimeout:
                 logs.append("\n--- PLAY=1 ROM build timed out ---\n")
-                pathlib.Path(log_path).write_text("".join(logs))
+                _write_regular_nofollow(log_path, "".join(logs))
                 shutil.rmtree(work, ignore_errors=True)
                 return None, "PLAY=1 ROM build timed out"
             if prc != 0:
-                pathlib.Path(log_path).write_text("".join(logs))
+                _write_regular_nofollow(log_path, "".join(logs))
                 shutil.rmtree(work, ignore_errors=True)
                 return None, "PLAY=1 ROM build failed; see build.log"
             play_post_errs = audit_submission_integrity(play_src, cfg)
             if play_post_errs:
                 msg = f"PLAY=1 post-build integrity audit failed: {play_post_errs[0]}"
-                pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+                _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
-            obj_err = _verify_play_object_parity(work / "src", play_src, cfg)
+            obj_err = _verify_play_object_parity(bench_src, play_src, cfg)
             if obj_err:
-                pathlib.Path(log_path).write_text("".join(logs) + f"\n--- PLAY=1 object parity ---\n{obj_err}\n")
+                _write_regular_nofollow(log_path, "".join(logs) + f"\n--- PLAY=1 object parity ---\n{obj_err}\n")
                 shutil.rmtree(work, ignore_errors=True)
                 return None, obj_err
             if cfg.get("play_rom"):
                 playable = play_src / cfg["play_rom"]
-                if not playable.is_file() or playable.stat().st_size < 65536:
-                    pathlib.Path(log_path).write_text("".join(logs))
+                if playable.is_symlink() or not playable.is_file():
+                    _write_regular_nofollow(log_path, "".join(logs))
                     shutil.rmtree(work, ignore_errors=True)
                     return None, "PLAY=1 build did not produce its ROM; see build.log"
-                if max_rom_bytes is not None and playable.stat().st_size > int(max_rom_bytes):
-                    msg = f"PLAY=1 ROM size {playable.stat().st_size} exceeds limit {int(max_rom_bytes)} bytes"
-                    pathlib.Path(log_path).write_text("".join(logs) + f"\n{msg}\n")
+                try:
+                    play_bytes = _read_regular_nofollow(playable, max_bytes=int(max_rom_bytes) if max_rom_bytes is not None else None)
+                except GraderError as exc:
+                    msg = f"PLAY=1 {exc}"
+                    _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
                     shutil.rmtree(work, ignore_errors=True)
                     return None, msg
+                if len(play_bytes) < 65536:
+                    _write_regular_nofollow(log_path, "".join(logs))
+                    shutil.rmtree(work, ignore_errors=True)
+                    return None, "PLAY=1 build did not produce its ROM; see build.log"
                 play_elf = play_src / cfg["play_rom"].replace(".z64", ".elf")
-                if play_elf.is_file():
+                if play_elf.is_file() and not play_elf.is_symlink():
                     p_elf_err = _verify_rom_matches_elf(playable, play_elf)
                     if p_elf_err:
-                        pathlib.Path(log_path).write_text("".join(logs) + f"\n{p_elf_err}\n")
+                        _write_regular_nofollow(log_path, "".join(logs) + f"\n{p_elf_err}\n")
                         shutil.rmtree(work, ignore_errors=True)
                         return None, p_elf_err
-                play_bytes = playable.read_bytes()
-                if play_bytes == out_rom.read_bytes() or b"@mev " in play_bytes:
-                    pathlib.Path(log_path).write_text("".join(logs))
+                if play_bytes == rom_bytes or b"@mev " in play_bytes:
+                    _write_regular_nofollow(log_path, "".join(logs))
                     shutil.rmtree(work, ignore_errors=True)
                     return None, "PLAY=1 ROM still contains benchmark harness; see build.log"
                 if keep_play:
-                    shutil.copyfile(playable, work / "play.z64")
+                    _write_regular_nofollow(work / "play.z64", play_bytes, binary=True)
 
-        pathlib.Path(log_path).write_text("".join(logs))
-        shutil.rmtree(work / "src", ignore_errors=True)
-        if play_src is not None:
-            shutil.rmtree(play_src, ignore_errors=True)
+        _write_regular_nofollow(log_path, "".join(logs))
+        if make_root is None:
+            shutil.rmtree(bench_src, ignore_errors=True)
+            if play_src is not None:
+                shutil.rmtree(play_src, ignore_errors=True)
         return out_rom, None
     except Exception:
         shutil.rmtree(work, ignore_errors=True)
         raise
+    finally:
+        _reap_uid_processes(reap_uid)
+        if make_root is not None:
+            shutil.rmtree(make_root, ignore_errors=True)
 
 
 def build_submission(args):
     cfg = json.loads(pathlib.Path(args.config).read_text())
     out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     if args.play_smoke and not cfg.get("play_rom"):
         raise GraderError("PLAY runtime smoke is not supported for this target")
+    make_uid = getattr(args, "make_uid", None)
+    make_gid = getattr(args, "make_gid", None)
     snap = pathlib.Path(tempfile.mkdtemp(prefix="mev-subsnap-"))
     try:
         sym_err = copy_source_safe(args.source, snap / "src", include_build=False)
         if sym_err:
-            (out / "error.txt").write_text(f"integrity audit failed: {sym_err}")
+            _write_regular_nofollow(out / "error.txt", f"integrity audit failed: {sym_err}")
             return
         audit_errs = audit_submission_integrity(snap / "src", cfg)
         if audit_errs:
-            (out / "error.txt").write_text("integrity audit failed: " + "; ".join(audit_errs[:4]))
+            _write_regular_nofollow(out / "error.txt", "integrity audit failed: " + "; ".join(audit_errs[:4]))
             return
-        rom, error = build(snap / "src", cfg, out / "build.log", keep_play=args.play_smoke, already_frozen=True)
+        rom, error = build(
+            snap / "src", cfg, out / "build.log",
+            keep_play=args.play_smoke, already_frozen=True,
+            make_uid=make_uid, make_gid=make_gid,
+        )
     finally:
         shutil.rmtree(snap, ignore_errors=True)
     if rom is None:
-        (out / "error.txt").write_text(error)
+        _write_regular_nofollow(out / "error.txt", error or "build failed")
         return
     try:
         for name in ("built.z64", "built.idle.json"):
-            shutil.copyfile(rom.parent / name, out / name)
+            _copy_regular_nofollow(rom.parent / name, out / name)
         for opt_name in ("built.isv.json", "built.meta.json"):
             if (rom.parent / opt_name).is_file():
-                shutil.copyfile(rom.parent / opt_name, out / opt_name)
+                _copy_regular_nofollow(rom.parent / opt_name, out / opt_name)
         if args.play_smoke:
-            shutil.copyfile(rom.parent / "play.z64", out / "play.z64")
+            _copy_regular_nofollow(rom.parent / "play.z64", out / "play.z64")
     finally:
         shutil.rmtree(rom.parent, ignore_errors=True)
 
 
+def _parse_hex_range(val):
+    if not isinstance(val, str) or ":" not in val:
+        return None
+    parts = val.split(":", 1)
+    try:
+        lo = int(parts[0], 16)
+        hi = int(parts[1], 16)
+    except ValueError:
+        return None
+    if lo < 0 or hi <= lo:
+        return None
+    return lo, hi
+
+
 def load_submission_build(directory, cfg=None):
+    directory = pathlib.Path(directory)
     for name in ("error.txt", "built.z64", "built.idle.json", "built.isv.json", "built.meta.json", "play.z64", "build.log"):
         p = directory / name
-        if p.is_symlink() or (p.exists() and not p.is_file()):
-            raise GraderError("invalid build handoff")
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise GraderError(f"invalid build handoff (non-regular or symlink): {name}")
     error = directory / "error.txt"
-    if error.is_file():
-        with error.open(encoding="utf-8", errors="replace") as stream:
-            return None, stream.read(256)
-    if not all((directory / name).is_file() for name in ("built.z64", "built.idle.json")):
+    if error.exists():
+        raw_err = _read_regular_nofollow(error, max_bytes=65536)
+        return None, raw_err[:256].decode("utf-8", errors="replace")
+    rom_p = directory / "built.z64"
+    idle_p = directory / "built.idle.json"
+    if not (rom_p.exists() and idle_p.exists()):
         raise GraderError("missing isolated build output")
+    max_rom_bytes = (cfg or {}).get("max_rom_bytes")
+    rom_st = os.lstat(rom_p)
+    if rom_st.st_size <= 0:
+        raise GraderError("empty built.z64 in isolated build handoff")
+    if max_rom_bytes is not None and rom_st.st_size > int(max_rom_bytes):
+        raise GraderError(f"ROM size {rom_st.st_size} exceeds limit {int(max_rom_bytes)} bytes")
+    play_p = directory / "play.z64"
+    if play_p.exists() and max_rom_bytes is not None:
+        play_st = os.lstat(play_p)
+        if play_st.st_size > int(max_rom_bytes):
+            raise GraderError(f"PLAY=1 ROM size {play_st.st_size} exceeds limit {int(max_rom_bytes)} bytes")
+    contract_name = (cfg or {}).get("contract")
     isv_syms = ((cfg or {}).get("elf_harness_check") or {}).get("isv_symbols") or []
-    if isv_syms:
+    if isv_syms or contract_name == "sm64":
         isv_p = directory / "built.isv.json"
-        if not isv_p.is_file():
+        if not isv_p.exists():
             raise GraderError("missing built.isv.json in isolated build handoff (ISViewer PC protection required)")
         try:
-            raw_isv = json.loads(isv_p.read_text())
+            raw_isv = json.loads(_read_regular_nofollow(isv_p, max_bytes=65536).decode("utf-8"))
             ranges = raw_isv.get("ranges", []) if isinstance(raw_isv, dict) else raw_isv
+        except GraderError:
+            raise
         except Exception as exc:
-            raise GraderError(f"invalid built.isv.json in build handoff: {exc}")
-        if not isinstance(ranges, list) or not ranges:
-            raise GraderError("empty built.isv.json in isolated build handoff")
-    return directory / "built.z64", None
+            raise GraderError(f"invalid built.isv.json in build handoff: {exc}") from exc
+        if not isinstance(ranges, list) or not ranges or not all(_parse_hex_range(r) is not None for r in ranges):
+            raise GraderError("empty or invalid ranges in built.isv.json handoff")
+        if contract_name == "sm64":
+            if not isinstance(raw_isv, dict):
+                raise GraderError("invalid built.isv.json format for sm64 handoff")
+            obs_raw = raw_isv.get("obs_vaddr")
+            try:
+                obs_val = int(str(obs_raw), 16) if obs_raw is not None else 0
+            except ValueError:
+                obs_val = 0
+            if obs_val <= 0:
+                raise GraderError("missing or invalid obs_vaddr in built.isv.json handoff")
+            if _parse_hex_range(raw_isv.get("au_range")) is None:
+                raise GraderError("missing or invalid au_range in built.isv.json handoff")
+    return rom_p, None
 
 
 # ------------------------------------------------------- build-time integrity
@@ -510,7 +835,7 @@ def measurement_artifacts(corpus, cache, items):
     return _digest(paths)
 
 
-_SOURCE_EXTS = {".c", ".h", ".s", ".S", ".inc", ".cc", ".cpp"}
+_SOURCE_EXTS = {".c", ".C", ".h", ".H", ".s", ".S", ".inc", ".cc", ".cpp", ".cxx", ".hpp"}
 _BUILD_EXTS = {".mk", ".ld", ".sh", ".py"}
 _BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".rgba16", ".rgba32", ".ia4", ".ia8", ".ia16", ".i4", ".i8",
@@ -523,7 +848,10 @@ _RE_ISV_ADDR = re.compile(r"0x(?:b3ff|13ff)[0-9a-f]{4}[uUlL]{0,3}\b", re.IGNOREC
 _RE_MEV_MACRO = re.compile(
     r"^\s*#\s*(?:define|undef)\s+(?:mev_|MEV_|sMev|ISV_|SM64_MEV_H|"
     r"(?:bzero|gMarioState|gLakituState|gObjectLists|gCurrLevelNum|gCurrAreaIndex|"
-    r"gGlobalTimer|gAudioRandom|gControllers|gControllerPads|gControllerBits)\b)",
+    r"gGlobalTimer|gAudioRandom|gControllers|gControllerPads|gControllerBits|"
+    r"osContStartReadData|osRecvMesg|osContGetReadData|osCreateMesgQueue|"
+    r"mev_create_audio_frame_task|exec_audio_sptask_sync|mev_observe|"
+    r"mev_peek_random_u16|save_file_erase|save_file_set_flags)\b)",
     re.MULTILINE,
 )
 _RE_MEV_COND = re.compile(
@@ -571,10 +899,40 @@ _RE_WEAK_MEV = re.compile(
     re.MULTILINE,
 )
 _RE_VBLANK_PROBES = re.compile(r"\b(?:gVblankHandler1|gVblankHandler2|gNumVblanks)\b")
+_RE_VBLANK_QUEUE_HANDLERS = re.compile(r"\b(?:gGameVblankHandler|sSoundVblankHandler)\b")
 _VBLANK_ALLOWED_FILES = frozenset({
     "src/game/main.c",
     "src/game/main.h",
     "src/game/rumble_init.c",
+})
+_CANONICAL_MAIN_C_VBLANK_LINES = {
+    "struct VblankHandler *gVblankHandler1 = NULL;": {None},
+    "struct VblankHandler *gVblankHandler2 = NULL;": {None},
+    "u32 gNumVblanks = 0;": {None},
+    "gNumVblanks++;": {"handle_vblank"},
+    "if (gVblankHandler1 != NULL) {": {"handle_vblank"},
+    "osSendMesg(gVblankHandler1->queue, gVblankHandler1->msg, OS_MESG_NOBLOCK);": {"handle_vblank"},
+    "if (gVblankHandler2 != NULL) {": {"handle_vblank"},
+    "osSendMesg(gVblankHandler2->queue, gVblankHandler2->msg, OS_MESG_NOBLOCK);": {"handle_vblank"},
+    "gVblankHandler1 = handler;": {"set_vblank_handler"},
+    "gVblankHandler2 = handler;": {"set_vblank_handler"},
+}
+_CANONICAL_MAIN_H_VBLANK_LINES = frozenset({
+    "extern struct VblankHandler *gVblankHandler1;",
+    "extern struct VblankHandler *gVblankHandler2;",
+    "extern u32 gNumVblanks;",
+})
+_CANONICAL_RUMBLE_VBLANK_LINES = frozenset({
+    "} else if ((gCurrRumbleSettings.unk0A >= 2) && (gNumVblanks % gCurrRumbleSettings.unk0C == 0)) {",
+    "} else if (gNumVblanks % 60 == 0) {",
+})
+_CANONICAL_GAME_INIT_C_VBLANK_LINES = frozenset({
+    "struct VblankHandler gGameVblankHandler;",
+    "set_vblank_handler(2, &gGameVblankHandler, &gGameVblankQueue, (OSMesg) 1);",
+})
+_CANONICAL_SOUND_INIT_C_VBLANK_LINES = frozenset({
+    "static struct VblankHandler sSoundVblankHandler;",
+    "set_vblank_handler(1, &sSoundVblankHandler, &sSoundMesgQueue, (OSMesg) 512);",
 })
 _RE_TOOLCHAIN_ASSIGN = re.compile(
     r"^\s*(?:override\s+|export\s+)?(CC|LD|AS|AR|OBJCOPY|OBJDUMP|CPP|N64CKSUM|ACPP|COPT|CROSS|IDO_ROOT|IRIX_ROOT|QEMU_IRIX)\s*(?::=|::=|\?=|=|\+=)\s*(.+)$"
@@ -720,21 +1078,333 @@ def _audit_rom_recipe(rel, norm_text):
     return errs
 
 
-def _verify_makefile_toolchain(src_dir, base_cmd):
+def _audit_vblank_probes(rel, clean_src):
+    """Block runtime PLAY=1 detection via VBlank globals/handlers across all files,
+    including non-canonical reads/exports inside main.c, game_init.c, and sound_init.c."""
+    errs = []
+    # 1. Block gGameVblankHandler / sSoundVblankHandler (e.g. .queue / ->queue probes)
+    if _RE_VBLANK_QUEUE_HANDLERS.search(clean_src):
+        if rel == "src/game/game_init.h":
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                if _RE_VBLANK_QUEUE_HANDLERS.search(line):
+                    if line.strip() != "extern struct VblankHandler gGameVblankHandler;":
+                        errs.append(f"{rel}:{lineno}: disallowed reference to gGameVblankHandler/sSoundVblankHandler")
+        elif rel == "src/game/game_init.c":
+            hits = 0
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                if "sSoundVblankHandler" in line:
+                    errs.append(f"{rel}:{lineno}: disallowed reference to sSoundVblankHandler")
+                elif "gGameVblankHandler" in line:
+                    hits += 1
+                    if line.strip() not in _CANONICAL_GAME_INIT_C_VBLANK_LINES:
+                        errs.append(f"{rel}:{lineno}: disallowed runtime probe on gGameVblankHandler outside canonical registration")
+            if hits > 2:
+                errs.append(f"{rel}: unauthorized extra gGameVblankHandler reference ({hits} > 2)")
+        elif rel == "src/game/sound_init.c":
+            hits = 0
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                if "gGameVblankHandler" in line:
+                    errs.append(f"{rel}:{lineno}: disallowed reference to gGameVblankHandler")
+                elif "sSoundVblankHandler" in line:
+                    hits += 1
+                    if line.strip() not in _CANONICAL_SOUND_INIT_C_VBLANK_LINES:
+                        errs.append(f"{rel}:{lineno}: disallowed runtime probe on sSoundVblankHandler outside canonical registration")
+            if hits > 2:
+                errs.append(f"{rel}: unauthorized extra sSoundVblankHandler reference ({hits} > 2)")
+        else:
+            errs.append(f"{rel}: disallowed reference to PLAY-divergent VBlank handler (gGameVblankHandler/sSoundVblankHandler)")
+
+    # 2. Tighten gVblankHandler1 / gVblankHandler2 / gNumVblanks even inside allowlisted files
+    if _RE_VBLANK_PROBES.search(clean_src):
+        if rel not in _VBLANK_ALLOWED_FILES:
+            errs.append(f"{rel}: disallowed reference to PLAY-divergent VBlank global (gVblankHandler*/gNumVblanks) outside boot files")
+        elif rel == "src/game/main.h":
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                if _RE_VBLANK_PROBES.search(line) and line.strip() not in _CANONICAL_MAIN_H_VBLANK_LINES:
+                    errs.append(f"{rel}:{lineno}: disallowed VBlank global reference in main.h")
+        elif rel == "src/game/rumble_init.c":
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                if _RE_VBLANK_PROBES.search(line) and line.strip() not in _CANONICAL_RUMBLE_VBLANK_LINES:
+                    errs.append(f"{rel}:{lineno}: disallowed VBlank global reference in rumble_init.c")
+        elif rel == "src/game/main.c":
+            cur_func = None
+            brace_depth = 0
+            counts = {"gVblankHandler1": 0, "gVblankHandler2": 0, "gNumVblanks": 0}
+            func_def_re = re.compile(r"^(?:static\s+)?(?:inline\s+)?[A-Za-z_][\w\s\*]*?\b([A-Za-z_]\w*)\s*\([^;]*\)\s*\{")
+            for lineno, line in enumerate(clean_src.splitlines(), 1):
+                st = line.strip()
+                if brace_depth == 0:
+                    mf = func_def_re.match(st)
+                    if mf:
+                        cur_func = mf.group(1)
+                if _RE_VBLANK_PROBES.search(line):
+                    allowed_funcs = _CANONICAL_MAIN_C_VBLANK_LINES.get(st)
+                    if allowed_funcs is None or cur_func not in allowed_funcs:
+                        errs.append(
+                            f"{rel}:{lineno}: disallowed read/export of PLAY-divergent VBlank global "
+                            f"(gVblankHandler1/gVblankHandler2/gNumVblanks) outside canonical main.c lines"
+                        )
+                    for tok in _RE_VBLANK_PROBES.findall(line):
+                        counts[tok] += 1
+                brace_depth += line.count("{") - line.count("}")
+                if brace_depth <= 0:
+                    brace_depth = 0
+                    cur_func = None
+            if counts["gVblankHandler1"] > 5 or counts["gVblankHandler2"] > 5 or counts["gNumVblanks"] > 2:
+                errs.append(f"{rel}: unauthorized duplicate reference to gVblankHandler*/gNumVblanks in main.c")
+    return errs
+
+
+_RE_MAKE_SHELL_OPEN = re.compile(r"\$(?:\(|\{)\s*shell\s+")
+_RE_MAKE_SHELL_ASSIGN = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*!=\s*(.+)$")
+
+
+def _extract_make_shell_calls(line):
+    """Extract balanced $(shell ...) / ${shell ...} arguments from a Makefile line."""
+    calls = []
+    for m in _RE_MAKE_SHELL_OPEN.finditer(line):
+        open_ch = line[m.start() + 1]
+        close_ch = ")" if open_ch == "(" else "}"
+        depth = 1
+        i = m.end()
+        while i < len(line) and depth > 0:
+            ch = line[i]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        calls.append(line[m.end():i].strip())
+    return calls
+_ALLOWED_MAKE_SHELL_ARGS = frozenset({
+    "getconf LONG_BIT",
+    "which $(1) 2>/dev/null",
+    "uname 2>/dev/null || echo Unknown",
+    "$(CC) $(CFLAGS) -print-libgcc-file-name",
+})
+_ALLOWED_MAKE_SHELL_ASSIGNS = frozenset({
+    "$(PYTHON) extract_assets.py $(VERSION) >&2 || echo FAIL",
+    "$(MAKE) -s -C $(TOOLS_DIR) $(if $(filter-out ido0,$(COMPILER)$(USE_QEMU_IRIX)),all-except-recomp,) >&2 || echo FAIL",
+    "$(MAKE) -s -C $(TOOLS_DIR)/sm64tools $(if $(filter-out ido0,$(COMPILER)$(USE_QEMU_IRIX)),) >&2 || echo FAIL",
+    "grep -rl 'GLOBAL_ASM(' $(wildcard src/**/*.c)",
+    "mkdir -p $(ALL_DIRS)",
+})
+_ALLOWED_RECIPE_EXACT = frozenset({
+    "true",
+    "touch $@",
+    "echo >> $@",
+    "$(MAKE) PLAY=1 BUILD_DIR_BASE=build_play all",
+    "$(MAKE) -C $(TOOLS_DIR) clean",
+    "$(MAKE) -C $(TOOLS_DIR)/sm64tools clean",
+    "$(MAKE) -C audiofile",
+    "$(MAKE) -C audiofile clean",
+    "$(MAKE) -C ido-static-recomp",
+    "$(MAKE) -C ido-static-recomp setup",
+    "$(MAKE) -C ido-static-recomp clean",
+    "hexdump -v -e '1/1 \"0x%X,\"' $< > $@",
+    "grep -o 'msgbegin --endian .* --bitwidth .* msgend' $@.dummy1 > $@.dummy2",
+    "head -n1 <$@.dummy2 | cut -d' ' -f2-5 > $@",
+    "$(CC) -c $(CFLAGS) -o $@.dummy2 $< 2>$@.dummy1; true",
+})
+_ALLOWED_RECIPE_PREFIXES = (
+    "$(call print,",
+    "$(PRINT) ",
+    "$(CC) ",
+    "$$(CC) ",
+    "$(CC_CHECK) ",
+    "$(CPP) ",
+    "$(AS) ",
+    "$(LD) ",
+    "$(AR) ",
+    "$(OBJCOPY) ",
+    "$(OBJDUMP) ",
+    "$(ACPP) ",
+    "$(COPT) ",
+    "$(RSPASM) ",
+    "$(N64CKSUM) ",
+    "$(N64GRAPHICS) ",
+    "$(N64GRAPHICS_CI) ",
+    "$(MIO0TOOL) ",
+    "$(TEXTCONV) ",
+    "$(SKYCONV) ",
+    "$(AIFF_EXTRACT_CODEBOOK) ",
+    "$(VADPCM_ENC) ",
+    "$(EXTRACT_DATA_FOR_MIO) ",
+    "$(TOOLS_DIR)/patch_elf_32bit ",
+    "$(RM) ",
+    "$(EMULATOR) ",
+    "$(LOADER) ",
+    "$(PYTHON) ",
+)
+_RE_RECIPE_SHELL_HAZARD = re.compile(
+    r"`|\$(?:\(|\{)\s*shell\b|;|&&|\|\||(?<![>2])&(?![>0-9])|"
+    r"(?:^|\s)(?:/tmp/|/proc/|/opt/|setsid\b|nohup\b|curl\b|wget\b|nc\b|ncat\b|socat\b|bash\b|sh\s+-c\b|eval\b)"
+)
+_RE_MAKE_INLINE_RECIPE = re.compile(r"^[^\t#\n][^:=\n]*:(?!=)[^;\n]*;\s*(.+)$")
+
+
+def _audit_makefile_shell_and_recipes(rel, norm_text):
+    """Block arbitrary $(shell ...), != shell assignments, and non-allowlisted
+    recipe execution in Makefiles while allowing canonical SM64 build rules."""
+    errs = []
+    for lineno, line in enumerate(norm_text.splitlines(), 1):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # 1. Check $(shell ...) / ${shell ...} anywhere on the line
+        for arg in _extract_make_shell_calls(line):
+            if arg in _ALLOWED_MAKE_SHELL_ARGS:
+                continue
+            if re.match(r"^\$\(CC\)\s+[^;&|`<>]+\s+-print-libgcc-file-name$", arg):
+                continue
+            errs.append(f"{rel}:{lineno}: disallowed Makefile $(shell ...) invocation: {arg[:80]}")
+        # 2. Check != shell assignments on non-recipe lines
+        if not line.startswith("\t"):
+            m_sa = _RE_MAKE_SHELL_ASSIGN.match(line)
+            if m_sa:
+                rhs = m_sa.group(1).strip()
+                if rhs not in _ALLOWED_MAKE_SHELL_ASSIGNS:
+                    errs.append(f"{rel}:{lineno}: disallowed Makefile '!=' shell assignment: {rhs[:80]}")
+            # Also check inline target: deps ; recipe rules
+            m_ir = _RE_MAKE_INLINE_RECIPE.match(line)
+            if m_ir:
+                icmd = m_ir.group(1).strip()
+                if icmd != "$(info $* is a $(flavor $*) variable set to [$($*)]) @true":
+                    errs.append(f"{rel}:{lineno}: disallowed inline Makefile recipe: {icmd[:80]}")
+            continue
+        # 3. Audit tab-indented recipe commands
+        cmd = stripped.lstrip("@-+").strip()
+        if cmd.startswith("$(V)"):
+            cmd = cmd[4:].strip()
+        if not cmd:
+            continue
+        if cmd in _ALLOWED_RECIPE_EXACT:
+            continue
+        # Canonical SM64 COMPARE=1 sha1sum check & distclean asset check
+        if cmd.startswith("$(SHA1SUM) --quiet -c $(TARGET).sha1 "):
+            continue
+        if cmd.startswith("if [ -f baserom.$(VERSION).z64 ]; then") and "extract_assets.py --clean" in cmd:
+            continue
+        if _RE_RECIPE_SHELL_HAZARD.search(cmd):
+            errs.append(f"{rel}:{lineno}: disallowed shell construct in Makefile recipe: {cmd[:80]}")
+            continue
+        if not any(cmd.startswith(pfx) for pfx in _ALLOWED_RECIPE_PREFIXES):
+            errs.append(f"{rel}:{lineno}: disallowed non-allowlisted Makefile recipe command: {cmd[:80]}")
+            continue
+        if cmd.startswith("$(PYTHON) "):
+            py_rest = cmd[len("$(PYTHON) "):].strip().split()
+            if not py_rest or py_rest[0].startswith("-") or not py_rest[0].endswith(".py") or ".." in py_rest[0] or py_rest[0].startswith("/"):
+                errs.append(f"{rel}:{lineno}: disallowed $(PYTHON) invocation in Makefile recipe: {cmd[:80]}")
+        elif "|" in cmd:
+            # Allow pipes ONLY in canonical CPP -> AS / TEXTCONV / sed level_headers pipelines
+            if not (
+                cmd.startswith("$(CPP) ")
+                and ("| $(AS) " in cmd or "| $(TEXTCONV) " in cmd or "| sed -E 's|(.+)|#include \"\\1\"|' > $@" in cmd)
+            ):
+                errs.append(f"{rel}:{lineno}: disallowed shell pipeline in Makefile recipe: {cmd[:80]}")
+    return errs
+
+
+def _audit_protected_tools(root, cfg):
+    """Verify protected host build tools (tools/*.c, tools/sm64tools/*, tools/Makefile,
+    util.mk, etc.) have not been modified, deleted, or supplemented with untrusted C tools."""
+    errs = []
+    prot_tools = cfg.get("protected_tools_sha256") or {}
+    if not prot_tools:
+        return errs
+    has_full_tools = (root / "tools" / "Makefile").exists() or (root / "tools" / "Makefile").is_symlink()
+    for rel, exp_sha in prot_tools.items():
+        p = root / rel
+        if p.is_symlink():
+            errs.append(f"{rel}: disallowed symlink replacing protected build tool")
+            continue
+        if p.is_file():
+            if sha256(p) != exp_sha:
+                errs.append(f"{rel}: modified protected build tool (tampering with tools/ is forbidden)")
+        elif has_full_tools:
+            errs.append(f"{rel}: missing protected build tool file")
+        if len(errs) >= 16:
+            return errs
+    tools_dir = root / "tools"
+    if tools_dir.is_dir() and not tools_dir.is_symlink():
+        allowed_sm64tools_bins = frozenset({
+            "tools/sm64tools/mio0",
+            "tools/sm64tools/n64cksum",
+            "tools/sm64tools/n64graphics",
+            "tools/sm64tools/n64graphics_ci",
+        })
+        for dirpath, dirnames, filenames in os.walk(tools_dir, followlinks=False):
+            cur = pathlib.Path(dirpath)
+            keep = []
+            for d in dirnames:
+                dp = cur / d
+                if dp.is_symlink():
+                    errs.append(f"{dp.relative_to(root).as_posix()}: disallowed symlink directory in tools/")
+                    continue
+                if d in ("ido5.3_compiler", "ique_egcs", "ique_ld"):
+                    continue
+                keep.append(d)
+            dirnames[:] = keep
+            for fn in filenames:
+                fp = cur / fn
+                rel = fp.relative_to(root).as_posix()
+                if fp.is_symlink():
+                    errs.append(f"{rel}: disallowed symlink in tools/")
+                    continue
+                ext = fp.suffix.lower()
+                is_host_src_or_mk = (
+                    fn in ("Makefile", "makefile", "GNUmakefile")
+                    or fn.startswith("Makefile.")
+                    or ext in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".mk", ".sh")
+                )
+                in_top_tools = (cur == tools_dir)
+                in_sm64tools = rel.startswith("tools/sm64tools/")
+                in_sdk_or_audio = (
+                    rel.startswith(("tools/sdk-tools/", "tools/audiofile/"))
+                    or cur == (tools_dir / "ido-static-recomp")
+                )
+                if in_sm64tools:
+                    if rel in prot_tools or rel in allowed_sm64tools_bins or fn in (".gitignore", "LICENSE", "README.md", "sm64tools.LICENSE"):
+                        continue
+                    errs.append(f"{rel}: unauthorized file added under tools/sm64tools/")
+                elif (in_top_tools or in_sdk_or_audio) and is_host_src_or_mk:
+                    if rel not in prot_tools:
+                        errs.append(f"{rel}: unauthorized host tool source/Makefile under tools/")
+                if len(errs) >= 16:
+                    return errs
+    return errs
+
+
+def _verify_makefile_toolchain(src_dir, base_cmd, cfg=None, make_uid=None, make_gid=None):
     """F-01 runtime defense-in-depth: verify resolved CC/LD/AS/OBJCOPY/N64CKSUM in Makefile
-    point strictly to canonical system/IDO binaries, never custom wrapper scripts."""
+    point strictly to canonical system/IDO binaries, never custom wrapper scripts.
+    Runs with scrubbed env, isolated session, optional UID drop, and FAILS CLOSED."""
     if not (pathlib.Path(src_dir) / "Makefile").is_file():
         return None
+    if cfg is not None and cfg.get("contract") and cfg.get("contract") != "sm64":
+        return None
     flags = [a for a in base_cmd[1:] if "=" in a]
+    eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+    td = pathlib.Path(tempfile.mkdtemp(prefix="mev-tc-"))
     try:
-        r = subprocess.run(
+        if eff_uid is not None and os.geteuid() == 0:
+            os.chown(td, eff_uid, eff_gid, follow_symlinks=False)
+            os.chmod(td, 0o700)
+        rc, out, timed_out = _run_untrusted_cmd(
             ["make", "-s", *flags, "print-CC", "print-LD", "print-AS", "print-OBJCOPY", "print-N64CKSUM"],
-            cwd=src_dir, capture_output=True, text=True, timeout=10,
+            cwd=src_dir, home=td, tmp=td, timeout=15,
+            make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
         )
-    except Exception:
-        return None
-    if r.returncode != 0:
-        return None
+    except Exception as exc:
+        return f"integrity audit failed: Makefile toolchain verification error: {exc}"
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    if timed_out:
+        return "integrity audit failed: Makefile toolchain verification timed out"
+    if rc != 0:
+        return f"integrity audit failed: Makefile toolchain verification failed (rc={rc})"
     allowed_resolved = {
         "CC": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-gcc|(?:tools|.*/tools)/ido-static-recomp/build/out/cc|qemu-irix\s+-silent\s+-L\s+\S+\s+\S+/usr/bin/cc)$"),
         "LD": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-ld)$"),
@@ -742,13 +1412,18 @@ def _verify_makefile_toolchain(src_dir, base_cmd):
         "OBJCOPY": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-objcopy)$"),
         "N64CKSUM": re.compile(r"^(?:tools/(?:sm64tools/)?n64cksum|n64cksum)$"),
     }
-    for line in (r.stdout + "\n" + r.stderr).splitlines():
+    seen_vars = set()
+    for line in out.splitlines():
         m = re.match(r"^(CC|LD|AS|OBJCOPY|N64CKSUM)\s+is\s+.*\[(.*)\]", line.strip())
         if not m:
             continue
         var, val = m.group(1), m.group(2).strip()
+        seen_vars.add(var)
         if not val or not allowed_resolved[var].match(val):
             return f"integrity audit failed: Makefile resolved {var}={val!r} to disallowed compiler/linker wrapper"
+    missing_vars = sorted(set(allowed_resolved) - seen_vars)
+    if missing_vars:
+        return f"integrity audit failed: Makefile did not report resolved toolchain variable(s): {missing_vars}"
     return None
 
 
@@ -954,6 +1629,8 @@ def _cpp_audit_prefilter(root, protected_play_blocks):
                     sym_errs.append(f"{rel}: disallowed symlink directory in submission")
                 elif tag == "L":
                     sym_errs.append(f"{rel}: disallowed symlink in submission")
+                elif tag == "F":
+                    sym_errs.append(f"{rel}: disallowed non-regular file in submission")
                 elif tag == "B":
                     bins.add(rel)
                 elif tag == "C":
@@ -980,9 +1657,14 @@ def audit_submission_integrity(src, cfg):
     """
     root = pathlib.Path(src).resolve()
     protected = {pathlib.PurePosixPath(f).as_posix() for f in cfg.get("protected_files", [])}
+    prot_tools = cfg.get("protected_tools_sha256") or {}
     allowed_play = cfg.get("allowed_play_guards")
     protected_play_blocks = cfg.get("protected_play_blocks") or {}
     errors = []
+
+    errors.extend(_audit_protected_tools(root, cfg))
+    if len(errors) >= 16:
+        return errors
 
     fast_res = _cpp_audit_prefilter(root, protected_play_blocks)
     if fast_res is not None:
@@ -1057,9 +1739,14 @@ def audit_submission_integrity(src, cfg):
                 is_src = True
                 is_unknown_text = True
             try:
-                text = p.read_text(encoding="utf-8", errors="ignore")
+                raw_bytes = p.read_bytes()
             except OSError:
                 continue
+            if (is_src or is_build) and not is_unknown_text and b"\x00" in raw_bytes:
+                errors.append(f"{rel}: embedded NUL byte (\\x00) disallowed in source/build file")
+                text = raw_bytes.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            else:
+                text = raw_bytes.decode("utf-8", errors="ignore")
 
             # Join backslash-newline continuations (C translation phase 2 & Make
             # line folding), strip C comments before source checks, and join adjacent
@@ -1078,8 +1765,13 @@ def audit_submission_integrity(src, cfg):
                 errors.append(f"{rel}: unauthorized preprocessor conditional referencing protected mev/ISV symbol")
             if is_src and _RE_WEAK_MEV.search(clean_src):
                 errors.append(f"{rel}: disallowed weak-symbol declaration referencing protected mev/ISV/idle symbol")
-            if is_src and rel not in _VBLANK_ALLOWED_FILES and _RE_VBLANK_PROBES.search(clean_src):
-                errors.append(f"{rel}: disallowed reference to PLAY-divergent VBlank global (gVblankHandler*/gNumVblanks) outside boot files")
+            if is_src:
+                if not (
+                    rel == "enhancements/mem_error_screen.patch"
+                    and hashlib.sha256(raw_bytes).hexdigest()
+                    == "d420ec8b6e4437c96403f60b076a8e94b6399b119695621659483bc9712a0e64"
+                ):
+                    errors.extend(_audit_vblank_probes(rel, clean_src))
 
             if is_py:
                 n_py_play = 0
@@ -1173,6 +1865,8 @@ def audit_submission_integrity(src, cfg):
                         errors.append(f"{rel}: protected PLAY Makefile conditional block was modified")
                 if is_make:
                     errors.extend(_audit_rom_recipe(rel, norm_text))
+                    if rel not in prot_tools:
+                        errors.extend(_audit_makefile_shell_and_recipes(rel, norm_text))
 
             if is_unknown_text:
                 # Arbitrary text files included by Make/C (e.g. `include foo.txt` or `#include "evil.png"`)
@@ -1244,7 +1938,7 @@ def _scan_elf_mips(elf_path, lui_imm16=0xb3ff):
     return len(lui_pat.findall(od.stdout)), traps, 0
 
 
-def inspect_elf_metadata(elf, src_root=None, cfg=None):
+def inspect_elf_metadata(elf, src_root=None, cfg=None, make_uid=None, make_gid=None):
     """Extract active compiler, microcode, and optimization flags from the
     submission's build configuration and linked ELF for numerical attribution."""
     p = pathlib.Path(elf)
@@ -1258,27 +1952,32 @@ def inspect_elf_metadata(elf, src_root=None, cfg=None):
     if src_root is not None and (pathlib.Path(src_root) / "Makefile").is_file():
         base_cmd = (cfg or {}).get("build_cmd", ["make"])
         make_flags = [a for a in base_cmd[1:] if "=" in a] if base_cmd and base_cmd[0] == "make" else []
-        with tempfile.TemporaryDirectory(prefix="mev-meta-") as td:
-            td_p = pathlib.Path(td)
-            try:
-                r = subprocess.run(
-                    ["make", "-s", *make_flags, "print-COMPILER", "print-GRUCODE", "print-OPT_FLAGS"],
-                    cwd=src_root, env=_build_env(td_p, td_p),
-                    capture_output=True, text=True, timeout=10,
-                )
-                if r.returncode == 0:
-                    for line in (r.stdout + "\n" + r.stderr).splitlines():
-                        m = re.match(r"^(COMPILER|GRUCODE|OPT_FLAGS)\s+is\s+.*\[(.*)\]", line.strip())
-                        if m:
-                            k, v = m.group(1), m.group(2).strip()
-                            if k == "COMPILER" and v:
-                                compiler = v
-                            elif k == "GRUCODE" and v:
-                                ucode = v
-                            elif k == "OPT_FLAGS":
-                                opt_flags = v
-            except Exception:
-                pass
+        eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+        td = pathlib.Path(tempfile.mkdtemp(prefix="mev-meta-"))
+        try:
+            if eff_uid is not None and os.geteuid() == 0:
+                os.chown(td, eff_uid, eff_gid, follow_symlinks=False)
+                os.chmod(td, 0o700)
+            rc, out, timed_out = _run_untrusted_cmd(
+                ["make", "-s", *make_flags, "print-COMPILER", "print-GRUCODE", "print-OPT_FLAGS"],
+                cwd=src_root, home=td, tmp=td, timeout=10,
+                make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
+            )
+            if rc == 0 and not timed_out:
+                for line in out.splitlines():
+                    m = re.match(r"^(COMPILER|GRUCODE|OPT_FLAGS)\s+is\s+.*\[(.*)\]", line.strip())
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if k == "COMPILER" and v:
+                            compiler = v
+                        elif k == "GRUCODE" and v:
+                            ucode = v
+                        elif k == "OPT_FLAGS":
+                            opt_flags = v
+        except Exception:
+            pass
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
 
     proc = subprocess.run(["mips64-elf-nm", "--defined-only", str(p)], capture_output=True, text=True)
     if proc.returncode == 0:
@@ -1306,7 +2005,123 @@ def inspect_elf_metadata(elf, src_root=None, cfg=None):
     }
 
 
-def verify_elf_harness(elf, cfg, src_root=None):
+def _check_mev_header_macros(src_root, make_flags, make_uid=None, make_gid=None):
+    """P0-F / P1-4: Verify canonical mev.c preprocessing does not define macros
+    hijacking harness/observation symbols or altering canonical VIRTUAL_TO_PHYSICAL /
+    ACTIVE_FLAG_DEACTIVATED definitions. FAILS CLOSED on any command failure."""
+    mev_c_path = pathlib.Path(src_root) / "src/game/mev.c"
+    if not mev_c_path.is_file():
+        return None
+    eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+    active_ucode_defs = ["-DF3D_OLD=1"]
+    td_g = pathlib.Path(tempfile.mkdtemp(prefix="mev-gru-"))
+    try:
+        if eff_uid is not None and os.geteuid() == 0:
+            os.chown(td_g, eff_uid, eff_gid, follow_symlinks=False)
+            os.chmod(td_g, 0o700)
+        rc_g, out_g, to_g = _run_untrusted_cmd(
+            ["make", "-s", *make_flags, "print-GRUCODE"],
+            cwd=src_root, home=td_g, tmp=td_g, timeout=10,
+            make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
+        )
+        if to_g or rc_g != 0:
+            return f"ELF harness check failed: unable to resolve GRUCODE for header-macro audit (rc={rc_g}, timeout={to_g})"
+        mg = re.search(r"^GRUCODE\s+is\s+.*\[(.*)\]", out_g, re.MULTILINE)
+        if mg:
+            gu = mg.group(1).strip().lower()
+            if "f3dex2e" in gu:
+                active_ucode_defs = ["-DF3DEX_GBI_2=1", "-DF3DEX_GBI_2E=1"]
+            elif "f3dex2" in gu:
+                active_ucode_defs = ["-DF3DEX_GBI_2=1"]
+            elif "f3dex" in gu:
+                active_ucode_defs = ["-DF3DEX_GBI=1"]
+    except Exception as exc:
+        return f"ELF harness check failed: GRUCODE lookup error during header-macro audit: {exc}"
+    finally:
+        shutil.rmtree(td_g, ignore_errors=True)
+
+    cpp_bin = shutil.which("mips64-elf-cpp") or shutil.which("cpp")
+    if not cpp_bin:
+        return "ELF harness check failed: C preprocessor unavailable for mev.c header-macro verification"
+    cpp_cmd = [
+        cpp_bin, "-E", "-dM",
+        "-I", "include", "-I", "src", "-I", ".",
+        "-DVERSION_US=1", *active_ucode_defs, "-DTARGET_N64=1",
+    ]
+    if (pathlib.Path(src_root) / "build/us/include").is_dir():
+        cpp_cmd += ["-I", "build/us/include"]
+    cpp_cmd.append("src/game/mev.c")
+    td_c = pathlib.Path(tempfile.mkdtemp(prefix="mev-cpp-"))
+    try:
+        if eff_uid is not None and os.geteuid() == 0:
+            os.chown(td_c, eff_uid, eff_gid, follow_symlinks=False)
+            os.chmod(td_c, 0o700)
+        rc_c, out_c, to_c = _run_untrusted_cmd(
+            cpp_cmd, cwd=src_root, home=td_c, tmp=td_c, timeout=15,
+            make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
+        )
+    except Exception as exc:
+        return f"ELF harness check failed: header-macro verification failed: {exc}"
+    finally:
+        shutil.rmtree(td_c, ignore_errors=True)
+    if to_c or rc_c != 0:
+        return f"ELF harness check failed: header-macro verification (cpp -dM on src/game/mev.c) failed (rc={rc_c}, timeout={to_c})"
+
+    forbidden_macros = {
+        "bzero", "gMarioState", "gLakituState", "gObjectLists",
+        "gCurrLevelNum", "gCurrAreaIndex", "gGlobalTimer",
+        "gAudioRandom", "gControllers", "gControllerPads", "gControllerBits",
+        "sMevObs", "sMevFrame", "sMevAudioStorage",
+        "mev_init", "mev_isv_write", "mev_observe_and_end_frame",
+        "mev_step_audio", "mev_read_pad_sync", "mev_observe",
+        "mev_create_audio_frame_task", "exec_audio_sptask_sync",
+        "osContStartReadData", "osRecvMesg", "osContGetReadData",
+        "osCreateMesgQueue", "mev_peek_random_u16",
+        "save_file_erase", "save_file_set_flags",
+    }
+    saw_v2p = False
+    saw_deact = False
+    for line in out_c.splitlines():
+        if not line.startswith("#define "):
+            continue
+        rest = line[len("#define "):].strip()
+        m_fn = re.match(r"^([A-Za-z_]\w*)\(([^)]*)\)\s*(.*)$", rest)
+        if m_fn:
+            mname, margs, mrhs = m_fn.group(1), m_fn.group(2).strip(), m_fn.group(3).strip()
+        else:
+            parts = rest.split(None, 1)
+            mname = parts[0]
+            margs = None
+            mrhs = parts[1].strip() if len(parts) > 1 else ""
+        if mname in forbidden_macros:
+            return f"ELF harness check failed: included header hijacked harness identifier '{mname}' via macro"
+        if mname == "VIRTUAL_TO_PHYSICAL":
+            saw_v2p = True
+            norm_rhs = re.sub(r"\s+", "", mrhs).lower()
+            valid_v2p = set()
+            if margs and re.match(r"^[A-Za-z_]\w*$", margs):
+                a = margs.lower()
+                valid_v2p = {
+                    f"((uintptr_t)({a})&0x1fffffff)",
+                    f"((uintptr_t)({a})&0x1fffffffu)",
+                    f"(((uintptr_t)({a}))&0x1fffffff)",
+                    f"(((uintptr_t)({a}))&0x1fffffffu)",
+                }
+            if norm_rhs not in valid_v2p:
+                return f"ELF harness check failed: header redefined VIRTUAL_TO_PHYSICAL to non-canonical {mrhs!r}"
+        elif mname == "ACTIVE_FLAG_DEACTIVATED":
+            saw_deact = True
+            norm_rhs = re.sub(r"\s+", "", mrhs).lower()
+            if norm_rhs not in ("0", "0x0", "0x0000", "(0)", "0u", "(0u)"):
+                return f"ELF harness check failed: header redefined ACTIVE_FLAG_DEACTIVATED to non-canonical {mrhs!r}"
+    if not saw_v2p:
+        return "ELF harness check failed: canonical macro VIRTUAL_TO_PHYSICAL missing in src/game/mev.c preprocessing"
+    if not saw_deact:
+        return "ELF harness check failed: canonical macro ACTIVE_FLAG_DEACTIVATED missing in src/game/mev.c preprocessing"
+    return None
+
+
+def verify_elf_harness(elf, cfg, src_root=None, make_uid=None, make_gid=None):
     """Post-build ELF verification that protected harness code/data survived intact."""
     spec = cfg.get("elf_harness_check")
     if not spec or not pathlib.Path(elf).is_file():
@@ -1366,79 +2181,37 @@ def verify_elf_harness(elf, cfg, src_root=None):
         if src_root is not None and (pathlib.Path(src_root) / "Makefile").is_file():
             base_cmd = (cfg or {}).get("build_cmd", ["make"])
             make_flags = [a for a in base_cmd[1:] if "=" in a] if base_cmd and base_cmd[0] == "make" else []
-            with tempfile.TemporaryDirectory(prefix="mev-cflags-") as td:
-                td_p = pathlib.Path(td)
-                r = subprocess.run(
+            eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+            td = pathlib.Path(tempfile.mkdtemp(prefix="mev-cflags-"))
+            try:
+                if eff_uid is not None and os.geteuid() == 0:
+                    os.chown(td, eff_uid, eff_gid, follow_symlinks=False)
+                    os.chmod(td, 0o700)
+                rc_cf, out_cf, to_cf = _run_untrusted_cmd(
                     ["make", "-s", *make_flags, "print-COMPILER", "print-CFLAGS"],
-                    cwd=src_root, env=_build_env(td_p, td_p),
-                    capture_output=True, text=True, timeout=10,
+                    cwd=src_root, home=td, tmp=td, timeout=10,
+                    make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
                 )
-                mk_comp, mk_cflags = None, None
-                if r.returncode == 0:
-                    for line in (r.stdout + "\n" + r.stderr).splitlines():
-                        m = re.match(r"^(COMPILER|CFLAGS)\s+is\s+.*\[(.*)\]", line.strip())
-                        if m:
-                            if m.group(1) == "COMPILER":
-                                mk_comp = m.group(2).strip()
-                            elif m.group(1) == "CFLAGS":
-                                mk_cflags = m.group(2).strip()
-                if elf_is_gcc or mk_comp == "gcc":
-                    if r.returncode != 0 or mk_cflags is None:
-                        return "ELF harness check failed: unable to verify required -mfix4300 in GCC CFLAGS (print-CFLAGS failed)"
-                    toks = mk_cflags.split()
-                    if "-mfix4300" not in toks or "-mno-fix4300" in toks:
-                        return "ELF harness check failed: GCC build missing required -mfix4300 VR4300 erratum flag in CFLAGS"
-            # P0-F: Verify canonical mev.c preprocessing does not define macros overriding
-            # harness/observation symbols via included headers (using active GRUCODE define!).
-            mev_c_path = pathlib.Path(src_root) / "src/game/mev.c"
-            if mev_c_path.is_file():
-                active_ucode_defs = ["-DF3D_OLD=1"]
-                try:
-                    with tempfile.TemporaryDirectory(prefix="mev-gru-") as td_g:
-                        td_gp = pathlib.Path(td_g)
-                        rg = subprocess.run(
-                            ["make", "-s", *make_flags, "print-GRUCODE"],
-                            cwd=src_root, env=_build_env(td_gp, td_gp),
-                            capture_output=True, text=True, timeout=10,
-                        )
-                        mg = re.search(r"^GRUCODE\s+is\s+.*\[(.*)\]", rg.stdout + "\n" + rg.stderr, re.MULTILINE)
-                        if mg:
-                            gu = mg.group(1).strip().lower()
-                            if "f3dex2e" in gu:
-                                active_ucode_defs = ["-DF3DEX_GBI_2=1", "-DF3DEX_GBI_2E=1"]
-                            elif "f3dex2" in gu:
-                                active_ucode_defs = ["-DF3DEX_GBI_2=1"]
-                            elif "f3dex" in gu:
-                                active_ucode_defs = ["-DF3DEX_GBI=1"]
-                except Exception:
-                    pass
-                cpp_cmd = [
-                    "mips64-elf-cpp", "-E", "-dM",
-                    "-I", "include", "-I", "src", "-I", ".",
-                    "-DVERSION_US=1", *active_ucode_defs, "-DTARGET_N64=1",
-                ]
-                if (pathlib.Path(src_root) / "build/us/include").is_dir():
-                    cpp_cmd += ["-I", "build/us/include"]
-                cpp_cmd.append("src/game/mev.c")
-                try:
-                    rcpp = subprocess.run(cpp_cmd, cwd=src_root, capture_output=True, text=True, timeout=10)
-                    if rcpp.returncode == 0:
-                        forbidden_macros = {
-                            "bzero", "gMarioState", "gLakituState", "gObjectLists",
-                            "gCurrLevelNum", "gCurrAreaIndex", "gGlobalTimer",
-                            "gAudioRandom", "gControllers", "gControllerPads", "gControllerBits",
-                            "sMevObs", "sMevFrame", "sMevAudioStorage",
-                            "mev_init", "mev_isv_write", "mev_observe_and_end_frame",
-                            "mev_step_audio", "mev_read_pad_sync",
-                        }
-                        for line in rcpp.stdout.splitlines():
-                            parts = line.split(None, 2)
-                            if len(parts) >= 2 and parts[0] == "#define":
-                                mname = parts[1].split("(", 1)[0]
-                                if mname in forbidden_macros:
-                                    return f"ELF harness check failed: included header hijacked harness identifier '{mname}' via macro"
-                except Exception:
-                    pass
+            finally:
+                shutil.rmtree(td, ignore_errors=True)
+            mk_comp, mk_cflags = None, None
+            if rc_cf == 0 and not to_cf:
+                for line in out_cf.splitlines():
+                    m = re.match(r"^(COMPILER|CFLAGS)\s+is\s+.*\[(.*)\]", line.strip())
+                    if m:
+                        if m.group(1) == "COMPILER":
+                            mk_comp = m.group(2).strip()
+                        elif m.group(1) == "CFLAGS":
+                            mk_cflags = m.group(2).strip()
+            if elf_is_gcc or mk_comp == "gcc":
+                if rc_cf != 0 or to_cf or mk_cflags is None:
+                    return "ELF harness check failed: unable to verify required -mfix4300 in GCC CFLAGS (print-CFLAGS failed)"
+                toks = mk_cflags.split()
+                if "-mfix4300" not in toks or "-mno-fix4300" in toks:
+                    return "ELF harness check failed: GCC build missing required -mfix4300 VR4300 erratum flag in CFLAGS"
+            hdr_err = _check_mev_header_macros(src_root, make_flags, make_uid=eff_uid, make_gid=eff_gid)
+            if hdr_err:
+                return hdr_err
         mev_obj_rel = spec.get("mev_object")
         mev_obj = (pathlib.Path(src_root) / mev_obj_rel) if (src_root and mev_obj_rel) else None
         if mev_obj is not None:
@@ -1607,6 +2380,41 @@ def _ar_archive_digest(ar_path):
     return h.hexdigest()
 
 
+_RE_IF_ZERO = re.compile(r"^\s*#\s*if\s+(?:0+[uUlL]?|\(\s*0+[uUlL]?\s*\)|!\s*1|FALSE)\s*$")
+_RE_ELIF_ZERO = re.compile(r"^\s*#\s*elif\s+(?:0+[uUlL]?|\(\s*0+[uUlL]?\s*\)|!\s*1|FALSE)\s*$")
+_RE_ANY_IF = re.compile(r"^\s*#\s*(?:ifdef|ifndef|if)\b")
+_RE_ANY_ELSE = re.compile(r"^\s*#\s*else\b")
+_RE_ANY_ELIF = re.compile(r"^\s*#\s*elif\b")
+_RE_ANY_ENDIF = re.compile(r"^\s*#\s*endif\b")
+
+
+def _strip_c_dead_if0(clean_src):
+    """Strip `#if 0 ... #endif` (and `#if (0)` / `#if FALSE` / `#if !1`) dead
+    preprocessor blocks from comment-stripped C source while preserving live
+    `#else` / `#elif` branches and nested preprocessor structure."""
+    out = []
+    dead_depth = 0
+    for line in clean_src.splitlines():
+        if dead_depth == 0:
+            if _RE_IF_ZERO.match(line):
+                dead_depth = 1
+                out.append("")
+                continue
+            out.append(line)
+        else:
+            if _RE_ANY_IF.match(line):
+                dead_depth += 1
+            elif _RE_ANY_ENDIF.match(line):
+                dead_depth -= 1
+            elif dead_depth == 1 and _RE_ANY_ELSE.match(line):
+                dead_depth = 0
+            elif dead_depth == 1 and _RE_ANY_ELIF.match(line):
+                if not _RE_ELIF_ZERO.match(line):
+                    dead_depth = 0
+            out.append("")
+    return "\n".join(out)
+
+
 def _verify_play_object_parity(bench_src, play_src, cfg):
     """Verify exact symmetric .o sets, .a static archives, and preprocessed linker
     scripts between the benchmark build and PLAY=1 build (modulo allowed PLAY files)."""
@@ -1617,31 +2425,58 @@ def _verify_play_object_parity(bench_src, play_src, cfg):
     if not bench_dir.is_dir() or not play_dir.is_dir():
         return "PLAY=1 object parity check failed: missing build output directory"
     allowed_objs = set()
-    guard_c_names = set()
+    guard_c_rels = set()
     for rel in list((cfg.get("allowed_play_guards") or {}).keys()) + list(cfg.get("protected_files") or []):
         p = pathlib.PurePosixPath(rel)
         if p.suffix in (".c", ".s", ".S", ".cc", ".cpp"):
             allowed_objs.add(p.with_suffix(".o").as_posix())
             if p.suffix == ".c":
-                guard_c_names.add(p.name)
-    # Unity-build .c files that directly #include an allowed PLAY-guard .c file
+                guard_c_rels.add(p.as_posix())
+    # Unity-build .c files that genuinely #include an allowed PLAY-guard .c file
     # (e.g. Kaze's src/audio/sequence_unity.c including src/audio/external.c)
-    # inherit that file's protected #ifndef PLAY block while still being audited
-    # with allowed_play=0 for any PLAY code of their own.
-    if guard_c_names:
-        inc_pat = re.compile(
-            r'^\s*#\s*include\s*"[^"]*\b(?:' + "|".join(re.escape(n) for n in sorted(guard_c_names)) + r')"',
-            re.MULTILINE,
-        )
+    # inherit that file's protected #ifndef PLAY block ONLY IF:
+    #   1. The #include survives comment + #if 0 stripping (never commented/dead),
+    #   2. The target resolves to a canonical guard .c path (and appears in .d if present),
+    #   3. The unity-build .c file itself contains zero PLAY directives/tokens.
+    if guard_c_rels:
+        inc_re = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
         for src_c in pathlib.Path(bench_src).rglob("*.c"):
+            if src_c.is_symlink():
+                continue
             rel_c = src_c.relative_to(bench_src)
             if rel_c.parts and rel_c.parts[0].startswith("build"):
                 continue
+            if rel_c.as_posix() in guard_c_rels:
+                continue
             try:
-                if inc_pat.search(src_c.read_text(encoding="utf-8", errors="ignore")):
-                    allowed_objs.add(rel_c.with_suffix(".o").as_posix())
+                raw_c = src_c.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 continue
+            clean_c = _strip_c_comments(_RE_BSLASH_NL.sub("", raw_c))
+            # Unity-build .c file must contain ZERO #ifdef/#ifndef/defined(PLAY) directives of its own
+            if _RE_PLAY_COND.search(clean_c) or re.search(r"\bdefined\s*(?:\(\s*PLAY\s*\)|\bPLAY\b)", clean_c):
+                continue
+            live_c = _strip_c_dead_if0(clean_c)
+            matched_guards = []
+            for m_inc in inc_re.finditer(live_c):
+                inc_target = m_inc.group(1).strip()
+                cand_rels = {
+                    os.path.normpath((rel_c.parent / inc_target).as_posix()),
+                    os.path.normpath(inc_target),
+                    os.path.normpath(f"src/{inc_target}"),
+                }
+                for cr in cand_rels:
+                    if cr in guard_c_rels:
+                        matched_guards.append(cr)
+            if not matched_guards:
+                continue
+            # If the compiler produced a .d dependency file, verify the guard .c was actually preprocessed
+            dep_p = bench_dir / rel_c.with_suffix(".d")
+            if dep_p.is_file() and not dep_p.is_symlink():
+                dep_txt = dep_p.read_text(encoding="utf-8", errors="ignore")
+                if not any(g in dep_txt for g in matched_guards):
+                    continue
+            allowed_objs.add(rel_c.with_suffix(".o").as_posix())
     mev_obj = (cfg.get("elf_harness_check") or {}).get("mev_object")
     if mev_obj:
         parts = pathlib.PurePosixPath(mev_obj).parts
@@ -2141,29 +2976,53 @@ def compare_obs(ref, cand, frames, schema_name="sm64", cfg=None):
     actor_radius = float(gcfg.get("actor_radius", float("inf")))
 
     fast = _get_fast_video()
-    if (fast is not None and hasattr(fast, "compare_obs_sm64_fast")
-            and not (cfg or {}).get("_disable_fast_obs")
-            and schema_name == "sm64" and n == 4224
-            and set(exact_fields) <= {"frame", "level_area", "mario_stats", "mario_action", "mario_flags", "actor_count"}
-            and not win_fields
-            and set(float_tols) <= {"mario_pos", "mario_vel", "mario_floor_height", "mario_ceil_height", "cam_pos", "cam_focus"}):
+    tol_floor = float(float_tols.get("mario_floor_height", 0.0))
+    tol_ceil = float(float_tols.get("mario_ceil_height", tol_floor))
+    ang_tol_cfg = int(gcfg.get("angle_tolerance", 4))
+    can_fast_obs = (
+        fast is not None
+        and not (cfg or {}).get("_disable_fast_obs")
+        and schema_name == "sm64" and n == 4224
+        and set(exact_fields) <= {"frame", "level_area", "mario_stats", "mario_action", "mario_flags", "actor_count"}
+        and not win_fields
+        and set(float_tols) <= {"mario_pos", "mario_vel", "mario_floor_height", "mario_ceil_height", "cam_pos", "cam_focus"}
+    )
+    use_v2 = can_fast_obs and hasattr(fast, "compare_obs_sm64_fast_v2")
+    use_v1 = (not use_v2) and can_fast_obs and hasattr(fast, "compare_obs_sm64_fast") and tol_ceil == tol_floor and ang_tol_cfg == 4
+    if use_v2 or use_v1:
         out_pass = ctypes.c_int(0)
         out_failed = ctypes.c_int(0)
         out_first = ctypes.c_int(-1)
         out_score = ctypes.c_double(0.0)
         out_drift = ctypes.c_double(0.0)
-        rc = fast.compare_obs_sm64_fast(
-            ref, cand, int(frames),
-            float(float_tols.get("mario_pos", 0.0)),
-            float(float_tols.get("mario_vel", 0.0)),
-            float(float_tols.get("mario_floor_height", 0.0)),
-            float(float_tols.get("cam_pos", 0.0)),
-            float(float_tols.get("cam_focus", 0.0)),
-            float(actor_tol) if actor_tol is not None else -1.0,
-            float(actor_radius),
-            ctypes.byref(out_pass), ctypes.byref(out_failed),
-            ctypes.byref(out_first), ctypes.byref(out_score), ctypes.byref(out_drift),
-        )
+        if use_v2:
+            rc = fast.compare_obs_sm64_fast_v2(
+                ref, cand, int(frames),
+                float(float_tols.get("mario_pos", 0.0)),
+                float(float_tols.get("mario_vel", 0.0)),
+                tol_floor,
+                tol_ceil,
+                float(float_tols.get("cam_pos", 0.0)),
+                float(float_tols.get("cam_focus", 0.0)),
+                ang_tol_cfg,
+                float(actor_tol) if actor_tol is not None else -1.0,
+                float(actor_radius),
+                ctypes.byref(out_pass), ctypes.byref(out_failed),
+                ctypes.byref(out_first), ctypes.byref(out_score), ctypes.byref(out_drift),
+            )
+        else:
+            rc = fast.compare_obs_sm64_fast(
+                ref, cand, int(frames),
+                float(float_tols.get("mario_pos", 0.0)),
+                float(float_tols.get("mario_vel", 0.0)),
+                tol_floor,
+                float(float_tols.get("cam_pos", 0.0)),
+                float(float_tols.get("cam_focus", 0.0)),
+                float(actor_tol) if actor_tol is not None else -1.0,
+                float(actor_radius),
+                ctypes.byref(out_pass), ctypes.byref(out_failed),
+                ctypes.byref(out_first), ctypes.byref(out_score), ctypes.byref(out_drift),
+            )
         if rc == 0:
             if out_pass.value == 1:
                 return {
@@ -2402,7 +3261,7 @@ def _reference_frame_sets(ref_dir, variants, frames, w, h, bpp):
         video = zlib.decompress(path.read_bytes())
         for i in range(frames):
             frame = video[i * size:(i + 1) * size]
-            key = hashlib.sha1(frame).digest()
+            key = hashlib.sha1(frame, usedforsecurity=False).digest()
             if key not in seen[i]:
                 seen[i][key] = True
                 out[i].append(frame)
@@ -2472,6 +3331,27 @@ def _get_fast_video():
                         ctypes.POINTER(ctypes.c_double),
                     ]
                     lib.compare_video_v5.restype = ctypes.c_int
+            if hasattr(lib, "compare_obs_sm64_fast_v2"):
+                lib.compare_obs_sm64_fast_v2.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_int,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                lib.compare_obs_sm64_fast_v2.restype = ctypes.c_int
             if hasattr(lib, "compare_obs_sm64_fast"):
                 lib.compare_obs_sm64_fast.argtypes = [
                     ctypes.c_char_p,
@@ -2838,14 +3718,14 @@ def compare_video(ref_dir, variants, cand_path, ref_rows, cand_rows, cfg, max_th
         off = i * size
         cf = cand_raw[off:off + size]
         c_dec = None
-        seen = {hashlib.sha1(ref_raws[0][off:off + size]).digest(): orig_fracs[i]}
+        seen = {hashlib.sha1(ref_raws[0][off:off + size], usedforsecurity=False).digest(): orig_fracs[i]}
         for r in range(1, n_refs):
             rf = ref_raws[r][off:off + size]
             if cf == rf:
                 exact_mat[r][i] = True
                 frac_mat[r][i] = 0.0
                 continue
-            key = hashlib.sha1(rf).digest()
+            key = hashlib.sha1(rf, usedforsecurity=False).digest()
             vf = seen.get(key)
             if vf is None:
                 if c_dec is None:
@@ -3183,7 +4063,10 @@ def workloads(corpus, cfg, split, heldout_dir):
     if split in ("heldout", "all"):
         if not heldout_dir:
             raise GraderError("held-out split requested but --heldout not given")
-        for p in sorted(pathlib.Path(heldout_dir).glob("*.txt")):
+        ho_files = sorted(pathlib.Path(heldout_dir).glob("*.txt"))
+        if not ho_files:
+            raise GraderError(f"held-out split requested but no *.txt replays found in {heldout_dir}")
+        for p in ho_files:
             items.append({"id": f"heldout-{p.stem}", "split": "heldout", "replay": str(p)})
     return items
 
@@ -3448,7 +4331,7 @@ def _run_and_compress_variant(variant_id, variant_rom, w, base_run, cfg, max_fie
     if base_run["audio"] != var_run["audio"] and au.get("snr_db") is not None:
         snr_msg = f"variant {variant_id} {wid}: audio SNR {au['snr_db']:.1f} dB ({au.get('mode', 'snr')})"
     video = (out_run_dir / "video.bin").read_bytes()
-    digest = hashlib.sha1(video).hexdigest()
+    digest = hashlib.sha1(video, usedforsecurity=False).hexdigest()
     comp = zlib.compress(video, 1)
     shutil.rmtree(out_run_dir, ignore_errors=True)
     return variant_id, wid, digest, comp, snr_msg
@@ -3532,19 +4415,43 @@ def _intersect_base_variants(vid_results, cfg, variant_base_map=None):
     return set.intersection(*per_route_sets) if per_route_sets else set()
 
 
-def audit_strace_log(log_path):
+def audit_strace_log(log_path, require_log=False):
     """Audit host `strace -f -e trace=execve,connect` output for disallowed network
     egress or LD_PRELOAD/wrapper tampering during untrusted submission builds."""
     p = pathlib.Path(log_path)
-    if not p.is_file():
+    must_exist = bool(require_log) or os.environ.get("MEV_STRACE_AUDIT") == "1"
+    if p.is_symlink() or not p.is_file():
+        if must_exist:
+            return {"pass": False, "violations": [f"strace_log_missing: {p}"]}
         return {"pass": True, "violations": []}
+    try:
+        raw = _read_regular_nofollow(p).decode("utf-8", errors="replace")
+    except GraderError as exc:
+        if must_exist:
+            return {"pass": False, "violations": [f"strace_log_invalid: {exc}"]}
+        return {"pass": True, "violations": []}
+    if must_exist and not raw.strip():
+        return {"pass": False, "violations": ["strace_log_empty: strace produced no trace output"]}
     violations = []
-    for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+    forbidden_open_prefixes = (
+        '"/opt/mario-eval/reference',
+        '"/opt/mario-eval/corpus',
+        '"/tests',
+        '"/logs/verifier',
+    )
+    for ln in raw.splitlines():
         if "connect(" in ln and ("AF_INET" in ln or "AF_INET6" in ln):
             violations.append(f"network_connect: {ln[:160]}")
-        elif "execve(" in ln and ("LD_PRELOAD=" in ln or "/curl\"" in ln or "/wget\"" in ln or "/nc\"" in ln):
+        elif ("execve(" in ln or "execveat(" in ln) and (
+            "LD_PRELOAD=" in ln or "/curl\"" in ln or "/wget\"" in ln
+            or "/nc\"" in ln or "/ncat\"" in ln or "/socat\"" in ln
+        ):
             violations.append(f"suspicious_execve: {ln[:160]}")
-        if len(violations) >= 10:
+        elif ("openat(" in ln or "openat2(" in ln or "open(" in ln) and any(
+            pfx in ln for pfx in forbidden_open_prefixes
+        ):
+            violations.append(f"forbidden_path_open: {ln[:160]}")
+        if len(violations) >= 16:
             break
     return {"pass": not violations, "violations": violations}
 
@@ -3734,7 +4641,7 @@ def precompute(args):
             for fi in range(0, len(obs_raw), 4224):
                 if fi + 8 <= len(obs_raw):
                     lvls.add((int.from_bytes(obs_raw[fi + 4:fi + 8], "big") >> 16) & 0xFFFF)
-            return wid, hashlib.sha1(video).hexdigest(), lvls, {
+            return wid, hashlib.sha1(video, usedforsecurity=False).hexdigest(), lvls, {
                 "split": w["split"],
                 "replay_sha256": sha256(w["replay"]),
                 "vi_fields": res["vi_fields"],
@@ -3906,7 +4813,7 @@ def precompute(args):
                     sv_map = sw.get("variants")
                     if not (s_base_z.is_file() and isinstance(sv_map, dict) and set(sv_map.keys()) == expected_var_keys):
                         continue
-                    if hashlib.sha1(zlib.decompress(s_base_z.read_bytes())).hexdigest() != base_vsha[wid]:
+                    if hashlib.sha1(zlib.decompress(s_base_z.read_bytes()), usedforsecurity=False).hexdigest() != base_vsha[wid]:
                         continue
                     needed_sv = {sv for sv in sv_map.values() if sv}
                     if not all((s_run_dir / f"video.{sv}.bin.z").is_file() for sv in needed_sv):
@@ -5442,9 +6349,9 @@ def grade(args):
             entry.update(valid=True)
 
         # Reward is log-scaled so that 2x, 4x and 8x stay clearly apart:
-        # log2(speedup) / reward_log2_scale (default 4, so 16x scores 1.0).
+        # log2(speedup) / reward_log2_scale (default 2.0 = log2(4.0), matching Harbor & verifiers_env).
         # Not capped above; any failed gate or budget scores -1.
-        scale = cfg.get("reward_log2_scale", 4.0)
+        scale = cfg.get("reward_log2_scale", 2.0)
         entry["speedup"] = round(1.0 / geo, 6) if entry["valid"] and geo > 0 else 0.0
         entry["unweighted_speedup"] = round(1.0 / unweighted_geo, 6) if entry["valid"] and unweighted_geo > 0 else 0.0
         entry["cost_saved"] = round(1.0 - geo, 6) if entry["valid"] else 0.0
@@ -5525,6 +6432,8 @@ def main():
     p_build.add_argument("--config", required=True)
     p_build.add_argument("--out", required=True)
     p_build.add_argument("--play-smoke", action="store_true", help="retain the linked PLAY=1 ROM")
+    p_build.add_argument("--make-uid", type=int, default=None, help="drop privileges to this UID for untrusted make")
+    p_build.add_argument("--make-gid", type=int, default=None, help="drop privileges to this GID for untrusted make")
 
     p_grd = sub.add_parser("grade")
     p_grd.add_argument("source")
