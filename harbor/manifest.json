@@ -18,7 +18,7 @@
       "bytes": 482
     },
     "mario-eval/environment/docker-compose.yaml": {
-      "sha256": "5e80cd4e5be1eddc763cf13aa87576c33a793cb53e8d0278f8018eb3ea2f6ac8",
+      "sha256": "682d12eb2ecd189c5064990e4291cfb4ccae4294d9f519604eb87425b9ca0ed0",
       "bytes": 4039
     },
     "mario-eval/instruction.md": {
