@@ -92,6 +92,8 @@
     "tools/ido-static-recomp/libc_impl.c": "7dd4bac08657994c340ac22f7618dc2d68f99eab6dad8eb9857ab4b510c1a074",
     "tools/ido-static-recomp/libc_impl.h": "c90278876e7940260158ac187dc4fd6c780873a716d952c9d3a9f287fa2a6621",
     "tools/ido-static-recomp/recomp.cpp": "49201b8ae0238cc9047f3d771805de32536a2623fe80523907f24e71d9ab83fe",
+    "tools/ido-static-recomp/build/out/cc": "47a7702833412233903441fe8c8dac51c7e2b01f342b459069c5d59861e1b931",
+    "tools/ido5.3_compiler/usr/bin/cc": "e197752a2c21c00fed69c5df1154934f39a761dcdfcfce80da296d2acef91ba5",
     "tools/ido-static-recomp/tools/rabbitizer/Makefile": "50202136b548c40fea73228f44dc12a4595dd137b1bfb2caf419b4b3cdf2cbf0"
   },
   "allowed_play_guards": {

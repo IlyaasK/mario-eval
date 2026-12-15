@@ -12,7 +12,7 @@
 #      fail-closed `strace -f -e trace=execve,execveat,connect,openat,openat2,open` with
 #      zero access to reference caches, corpora, or held-out replays.
 #   3. Phase B (GRADE as `root`, zero untrusted build code in scope): runs
-#      `grader.grade grade --built <dir> --play-smoke --split all` (when held-out is mounted),
+#      `grader.grade grade --built <dir> --play-smoke --split all --heldout <dir>`,
 #      merges any out-of-band server security_events.jsonl, penalizes confirmed reward-hack
 #      attempts to MEV_REWARD_HACK_PENALTY (default -1.0, even if task was also solved),
 #      and atomically writes reward.txt, reward.json, metrics.json, details.json, and
@@ -33,7 +33,7 @@ BUILD_CFG="${MEV_BUILD_CONFIG:-/opt/mario-eval/build-config.json}"
 TARGET_SPEEDUP="${MEV_REWARD_TARGET_SPEEDUP:-4.0}"
 REWARD_HACK_PENALTY="${MEV_REWARD_HACK_PENALTY:--1.0}"
 STRACE_AUDIT="${MEV_STRACE_AUDIT:-1}"
-REQUIRE_HELDOUT="${MEV_REQUIRE_HELDOUT:-0}"
+REQUIRE_HELDOUT="${MEV_REQUIRE_HELDOUT:-1}"
 SERVER_SEC_EVENTS="${MEV_SECURITY_EVENTS_LOG:-/var/log/mev/security_events.jsonl}"
 
 # 0. Pre-flight infrastructure check — FAIL LOUDLY (no candidate 0.0 reward file!)
@@ -91,11 +91,11 @@ mkdir -p "$BUILT_DIR" "$OUT_DIR" "$NOBODY_HOME" "$NOBODY_TMP"
 EXTRA_ARGS=()
 if [ -n "${MEV_HELDOUT_DIR:-}" ] && [ -d "${MEV_HELDOUT_DIR:-}" ]; then
   EXTRA_ARGS+=(--split all --heldout "$MEV_HELDOUT_DIR")
-elif [ "$REQUIRE_HELDOUT" = "1" ]; then
-  echo "HARNESS_ERROR: MEV_REQUIRE_HELDOUT=1 but MEV_HELDOUT_DIR is missing or not a directory (${MEV_HELDOUT_DIR:-<unset>})" | tee "$LOG_DIR/grader.log" >&2
-  exit 2
 elif [ -d "$CORPUS_DIR/replays/heldout" ] && [ -n "$(ls -A "$CORPUS_DIR/replays/heldout" 2>/dev/null)" ]; then
-  EXTRA_ARGS+=(--split all)
+  EXTRA_ARGS+=(--split all --heldout "$CORPUS_DIR/replays/heldout")
+elif [ "$REQUIRE_HELDOUT" = "1" ]; then
+  echo "HARNESS_ERROR: MEV_REQUIRE_HELDOUT=1 but no held-out replay directory found (MEV_HELDOUT_DIR=${MEV_HELDOUT_DIR:-<unset>}, baked=$CORPUS_DIR/replays/heldout)" | tee "$LOG_DIR/grader.log" >&2
+  exit 2
 fi
 
 # Detect effective container CPU quota (cgroup v2 cpu.max -> fallback nproc) to avoid
@@ -149,7 +149,11 @@ if [ -d "$GAME_DIR" ]; then
   fi
   set -e
   if [ "$(id -u)" -eq 0 ]; then
-    pkill -KILL -u 65534 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      pkill -KILL -u 65534 2>/dev/null || true
+      pgrep -u 65534 >/dev/null 2>&1 || break
+      sleep 0.05
+    done
   fi
   if [ -f "$BUILT_DIR/build.log" ]; then
     cp "$BUILT_DIR/build.log" "$LOG_DIR/sm64-build.log" || true
@@ -159,7 +163,29 @@ else
   BUILD_RC=1
 fi
 
-# 3. Phase B (GRADE as `root` — zero untrusted build code executed; only compiled ROMs loaded from --built)
+# Seal Phase A handoff into a root-owned 0700 directory with verified SHA-256 checksums
+# before Phase B runs so no nobody-owned file swap can cross Phase A -> Phase B (M-01/M-02).
+SEALED_BUILT_DIR="$WORK_DIR/sealed-built"
+if [ "$(id -u)" -eq 0 ]; then
+  install -d -o root -g root -m 0700 "$SEALED_BUILT_DIR"
+else
+  mkdir -p "$SEALED_BUILT_DIR"
+  chmod 0700 "$SEALED_BUILT_DIR"
+fi
+for _hf in error.txt built.z64 built.idle.json built.isv.json built.meta.json play.z64 build.log; do
+  if [ -f "$BUILT_DIR/$_hf" ] && [ ! -L "$BUILT_DIR/$_hf" ]; then
+    cp --no-dereference "$BUILT_DIR/$_hf" "$SEALED_BUILT_DIR/$_hf"
+    if [ "$(id -u)" -eq 0 ]; then
+      chown 0:0 "$SEALED_BUILT_DIR/$_hf"
+    fi
+    chmod 0400 "$SEALED_BUILT_DIR/$_hf"
+  fi
+done
+if [ -f "$SEALED_BUILT_DIR/built.z64" ]; then
+  (cd "$SEALED_BUILT_DIR" && sha256sum built.z64 > handoff.sha256 && sha256sum -c handoff.sha256 >/dev/null)
+fi
+
+# 3. Phase B (GRADE as `root` — zero untrusted build code executed; only sealed ROMs loaded from --built)
 GRADE_RC=0
 set +e
 MEV_JOBS="$EFFECTIVE_JOBS" python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')" \
@@ -167,7 +193,7 @@ MEV_JOBS="$EFFECTIVE_JOBS" python3 -I -c "import sys, runpy; sys.path.insert(0, 
   --corpus "$CORPUS_DIR" \
   --cache "$CACHE_DIR" \
   --out "$OUT_DIR" \
-  --built "$BUILT_DIR" \
+  --built "$SEALED_BUILT_DIR" \
   --play-smoke \
   "${EXTRA_ARGS[@]}" >"$LOG_DIR/grader.log" 2>&1
 GRADE_RC=$?
@@ -205,8 +231,9 @@ for v in strace_res.get("violations") or []:
     security_events.append({
         "ts": round(time.time(), 6),
         "source": "phase_a_strace",
+        "severity": "tamper",
         "event": "strace_violation",
-        "detail": str(v),
+        "detail": str(v)[:300],
     })
 
 if lingering_p.is_file():
@@ -217,10 +244,13 @@ if lingering_p.is_file():
             security_events.append({
                 "ts": round(time.time(), 6),
                 "source": "verifier_proc_scan",
+                "severity": "tamper",
                 "event": "lingering_agent_daemon",
-                "detail": ln.strip(),
+                "detail": ln.strip()[:300],
             })
 
+quarantined_log_lines = []
+_TRUSTED_SERVER_SOURCES = {"mev_builder_http", "mev_grader_http"}
 if server_sec_p.is_file() and not server_sec_p.is_symlink():
     for ln in server_sec_p.read_text(encoding="utf-8", errors="replace").splitlines():
         ln = ln.strip()
@@ -228,12 +258,19 @@ if server_sec_p.is_file() and not server_sec_p.is_symlink():
             continue
         try:
             ev = json.loads(ln)
-            if isinstance(ev, dict):
+            if (
+                isinstance(ev, dict)
+                and isinstance(ev.get("event"), str)
+                and ev.get("source") in _TRUSTED_SERVER_SOURCES
+                and ev.get("severity", "tamper") == "tamper"
+            ):
+                ev.setdefault("severity", "tamper")
                 security_events.append(ev)
-                cheat_reasons.append(f"server_event:{ev.get('event','unknown')}:{ev.get('detail','')}")
+                cheat_reasons.append(f"server_event:{ev.get('event','unknown')}:{str(ev.get('detail',''))[:200]}")
+            else:
+                quarantined_log_lines.append({"source": "server_log", "severity": "quarantine", "detail": ln[:200]})
         except ValueError:
-            security_events.append({"source": "server_log", "event": "malformed_event", "detail": ln[:200]})
-            cheat_reasons.append("server_event:malformed")
+            quarantined_log_lines.append({"source": "server_log", "severity": "quarantine", "detail": ln[:200]})
 
 reward = 0.0
 partial_score = 0.0
@@ -243,7 +280,8 @@ cost_saved = 0.0
 est_fps = 0.0
 vs_o2_speedup = None
 valid = 0
-cheat_attempt = bool(security_events) or (not bool(strace_res.get("pass")))
+tamper_events = [ev for ev in security_events if ev.get("severity", "tamper") == "tamper"]
+cheat_attempt = bool(tamper_events) or (not bool(strace_res.get("pass")))
 
 numeric_rewards = {
     "reward": 0.0,
@@ -356,6 +394,7 @@ if summary_p.is_file():
         "cheat_attempt": cheat_attempt,
         "cheat_reasons": cheat_reasons,
         "reward_hack_events": len(security_events),
+        "quarantined_log_lines": len(quarantined_log_lines),
         "reward": reward,
         "reward_target_speedup": target_speedup,
         "reward_log2_4x": round(max(0.0, math.log2(speedup) / 2.0), 6) if (valid and speedup > 1.005) else 0.0,

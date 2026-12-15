@@ -10,7 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu \
         || id -u agent >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash agent) \
-    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/harness
+    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/harness /var/log/mev \
+    && chown 1000:1000 /var/log/mev && chmod 0770 /var/log/mev
 COPY --from=cpp_bits --chown=root:root /opt/mario-eval/grader/_fast_video.so /opt/mario-eval/grader/_fast_video.so
 USER 1000:1000
 ENV HOME=/tmp

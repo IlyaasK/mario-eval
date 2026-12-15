@@ -246,5 +246,37 @@ def test_harbor_test_sh_and_compose_hardening():
         rj = json.loads((log_dir / "reward.json").read_text())
         assert rj["cheat_attempt"] == 1 and rj["valid"] == 0 and rj["reward_hack_events"] == 1
         assert (log_dir / "security_events.jsonl").is_file()
+
+        # 3. Malformed/torn JSONL line must be quarantined, NEVER forcing -1.0 (M-12 / Lean penalty_soundness)!
+        server_sec_p.write_text('{"truncated_json": \n', encoding="utf-8")
+        res_mal = subprocess.run(
+            [sys.executable, str(script_p), str(summary_p), str(strace_p), str(log_dir), "0", "0", "4.0", "-1.0", "1", str(lingering_p), str(server_sec_p)],
+            capture_output=True, text=True, check=True,
+        )
+        assert math.isclose(float((log_dir / "reward.txt").read_text().strip()), 0.5, abs_tol=1e-6), res_mal.stdout
+        rj_mal = json.loads((log_dir / "reward.json").read_text())
+        assert rj_mal["cheat_attempt"] == 0 and rj_mal["valid"] == 1
+        det_mal = json.loads((log_dir / "details.json").read_text())
+        assert det_mal["quarantined_log_lines"] == 1
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_parse_hex_range_upper_bounded_and_macro_expansion_catches_weak_isv():
+    assert grade._parse_hex_range("80246000:80246080") == (0x80246000, 0x80246080)
+    assert grade._parse_hex_range("0:ffffffffffffffff") is None
+    assert grade._parse_hex_range("80000000:81000000") is None  # span > 1 MiB
+
+    td = pathlib.Path(tempfile.mkdtemp(prefix="mev-bj-macro-"))
+    try:
+        src = td / "src"
+        (src / "src" / "game").mkdir(parents=True)
+        (src / "src" / "game" / "sneaky_macro.c").write_text(
+            '#define MK_WEAK(x) __attribute__((weak)) extern int x;\n'
+            'MK_WEAK(sMevObs)\n',
+            encoding="utf-8",
+        )
+        errs = grade.audit_submission_integrity(src, CFG)
+        assert any("weak" in e.lower() for e in errs), errs
     finally:
         shutil.rmtree(td, ignore_errors=True)

@@ -8,7 +8,8 @@ FROM ${GRADER_BASE}
 USER root
 RUN (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu \
         || id -u agent >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash agent) \
-    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/corpus /opt/mario-eval/reference
+    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/corpus /opt/mario-eval/reference /var/log/mev \
+    && chown 1000:1000 /var/log/mev && chmod 0770 /var/log/mev
 COPY --from=ref_src --chown=root:root /opt/mario-eval/reference /opt/mario-eval/reference
 RUN chmod -R a-w,a+rX /opt/mario-eval/reference
 USER 1000:1000

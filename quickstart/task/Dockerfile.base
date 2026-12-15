@@ -24,6 +24,18 @@ RUN (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu &
     && chmod 0644 /task/PROFILE /task/.mev-history.jsonl /task/OPTIMIZATION_LOG.md
 
 COPY --chown=1000:1000 ${GAME_DIR} /task/game
+
+# BenchJack separation (v6.4+): canonical host tools at root:root 0555
+# /opt/mario-eval/runtime/. Submission-tree copies under /task/game/tools are
+# agent-writable scratch; builder/grader resolve host tools from the runtime
+# dir (hash-pinned in grader.json protected_tools_sha256) — structural
+# separation, with hash-compare as defense-in-depth only.
+RUN set -eu; install -d -o root -g root -m 0555 /opt/mario-eval/runtime; cd /task/game; \
+    for t in tools/sm64tools tools/ido-static-recomp/build/out tools/n64cksum tools/armips; do \
+      if [ -e "$t" ]; then cp -a "$t" /opt/mario-eval/runtime/; fi; \
+    done; \
+    chmod -R a-w /opt/mario-eval/runtime; \
+    find /opt/mario-eval/runtime -type d -exec chmod 0555 {} +
 RUN <<'SH'
 set -eu
 cd /task/game

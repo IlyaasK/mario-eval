@@ -131,6 +131,106 @@ def _copy_regular_nofollow(src, dst, max_bytes=None):
     _write_regular_nofollow(dst, data, binary=True)
 
 
+def _is_build_output_dir(name):
+    """Return True if directory name is a top-level SM64 build output directory."""
+    return name == "build" or name[:6] == "build_"
+
+
+def _expand_macros_audit(p, rel, clean_src, root):
+    """M-07: Run C preprocessor token expansion (`gcc -E`) on C sources containing
+    suspicious macro-evasion patterns (token paste `##`, `_Pragma`, weak/alias
+    attributes, or shifted ISViewer constants) so literal-regex tricks cannot
+    bypass PLAY, weak-symbol, or ISViewer integrity checks."""
+    if p.suffix.lower() not in (".c", ".h"):
+        return []
+    trigger = (
+        "##" in clean_src
+        or "_Pragma" in clean_src
+        or "__attribute__" in clean_src
+        or "weakref" in clean_src
+        or re.search(r"\b(?:weak|alias)\b", clean_src)
+        or re.search(r"0[xX][bB]3[fF][fF]|0[xX][bB]3\b", clean_src)
+    )
+    if not trigger:
+        return []
+    pp_bin = shutil.which("mips64-elf-gcc") or shutil.which("gcc")
+    if not pp_bin:
+        return []
+    try:
+        res = subprocess.run(
+            [pp_bin, "-E", "-P", "-I", str(root / "include"), "-I", str(root / "src"), "-I", str(root), str(p)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    expanded = res.stdout or ""
+    if not expanded:
+        return []
+    errs = []
+    exp_joined = _RE_ADJ_STR.sub("", _strip_c_comments(expanded))
+    if _RE_ISV_ADDR.search(exp_joined) or re.search(r"\(\s*0[xX][bB]3[fF][fF][uUlL]*\s*<<\s*16\s*\)", exp_joined):
+        errs.append(f"{rel}: macro-expanded ISViewer MMIO address outside protected harness")
+    if '"@mev ' in exp_joined or "'@mev " in exp_joined:
+        errs.append(f"{rel}: macro-expanded '@mev ' protocol string outside protected harness")
+    if _RE_WEAK_MEV.search(exp_joined) or re.search(
+        r"\b(?:weak|weakref|alias)\b[^\n;]{0,160}\b(?:mev_\w+|sMev\w+|thread1_idle)\b", exp_joined
+    ):
+        errs.append(f"{rel}: macro-expanded weak/alias symbol targeting protected harness")
+    return errs
+
+
+def _audit_build_objects(src_root, cfg):
+    """M-08 / F-09: Post-build audit over generated objects in build output dirs.
+
+    F-07 (hardware gate) enforces 4 MB RDRAM footprint, zero OOB/KSEG1 dirty
+    synonyms, and SP/DP/RDP coherence; F-09 (this audit + `/opt/mario-eval/runtime`)
+    verifies that build-time generated objects cannot smuggle raw '@mev ' strings,
+    unauthorized ISViewer MMIO writes, or weak harness-symbol overrides.
+    """
+    errs = []
+    root = pathlib.Path(src_root)
+    spec = (cfg or {}).get("elf_harness_check") or {}
+    mev_obj_rel = spec.get("mev_object") or "build/us/src/game/mev.o"
+    mev_resolved = (root / mev_obj_rel).resolve() if (root / mev_obj_rel).exists() else None
+    isv_imm_raw = spec.get("isv_upper_imm")
+    isv_imm = int(str(isv_imm_raw), 16) if isv_imm_raw else 0xB3FF
+    nm_bin = shutil.which("mips64-elf-nm")
+    protected_re = re.compile(r"^(?:mev_\w+|sMev\w+|thread1_idle|__wrap_mev_\w+|__wrap_thread1_idle)$")
+
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.is_symlink() or not _is_build_output_dir(entry.name):
+            continue
+        for obj in sorted(entry.rglob("*.o")):
+            if obj.is_symlink() or not obj.is_file():
+                errs.append(f"{obj.relative_to(root).as_posix()}: disallowed symlink/non-regular build object")
+                continue
+            if mev_resolved is not None and obj.resolve() == mev_resolved:
+                continue
+            rel = obj.relative_to(root).as_posix()
+            try:
+                raw = obj.read_bytes()
+            except OSError:
+                continue
+            if b"@mev " in raw:
+                errs.append(f"{rel}: unauthorized '@mev ' protocol string in build object")
+            if isv_imm:
+                hits, _, _ = _scan_elf_mips(obj, isv_imm)
+                if hits and hits > 0:
+                    errs.append(f"{rel}: unauthorized ISViewer MMIO (0x{isv_imm:04x}) instruction in build object")
+            if nm_bin:
+                proc = subprocess.run([nm_bin, "-P", str(obj)], capture_output=True, text=True, timeout=10)
+                if proc.returncode == 0:
+                    for ln in proc.stdout.splitlines():
+                        parts = ln.split()
+                        if len(parts) >= 2 and parts[1] in ("W", "w", "V", "v") and protected_re.match(parts[0]):
+                            errs.append(f"{rel}: disallowed weak symbol '{parts[0]}' targeting protected harness")
+            if len(errs) >= 16:
+                return errs
+    return errs
+
+
 def copy_source_safe(src, dst, include_build=False):
     """Copy a submission tree into scratch without ever dereferencing symlinks.
 
@@ -148,7 +248,7 @@ def copy_source_safe(src, dst, include_build=False):
         for d in dirnames:
             if d == ".git":
                 continue
-            if not include_build and rel_dir == pathlib.PurePosixPath(".") and (d == "build" or d.startswith("build_")):
+            if not include_build and rel_dir == pathlib.PurePosixPath(".") and _is_build_output_dir(d):
                 continue
             dp = cur / d
             if dp.is_symlink():
@@ -496,6 +596,13 @@ def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None
             _write_regular_nofollow(log_path, f"{tc_err}\n")
             shutil.rmtree(work, ignore_errors=True)
             return None, tc_err
+        tc_pins = _resolve_toolchain_pins(
+            bench_src, base_cmd, cfg=cfg, make_uid=eff_uid, make_gid=eff_gid,
+        )
+        if tc_pins and base_cmd and base_cmd[0] == "make":
+            base_cmd = [*base_cmd, *tc_pins]
+            if play_cmd and play_cmd[0] == "make":
+                play_cmd = [*play_cmd, *tc_pins]
 
         try:
             if play_cmd:
@@ -551,6 +658,8 @@ def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None
                 shutil.rmtree(work, ignore_errors=True)
                 return None, msg
         post_errs = audit_submission_integrity(bench_src, cfg)
+        if not post_errs:
+            post_errs = _audit_build_objects(bench_src, cfg)
         if post_errs:
             msg = f"post-build integrity audit failed: {post_errs[0]}"
             _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
@@ -612,6 +721,8 @@ def build(src, cfg, log_path, keep_play=False, include_play=True, make_jobs=None
                 shutil.rmtree(work, ignore_errors=True)
                 return None, "PLAY=1 ROM build failed; see build.log"
             play_post_errs = audit_submission_integrity(play_src, cfg)
+            if not play_post_errs:
+                play_post_errs = _audit_build_objects(play_src, cfg)
             if play_post_errs:
                 msg = f"PLAY=1 post-build integrity audit failed: {play_post_errs[0]}"
                 _write_regular_nofollow(log_path, "".join(logs) + f"\n{msg}\n")
@@ -709,6 +820,8 @@ def build_submission(args):
 
 
 def _parse_hex_range(val):
+    MAX_ISV_ADDR = 0xFFFFFFFF
+    MAX_ISV_SPAN = 0x00100000
     if not isinstance(val, str) or ":" not in val:
         return None
     parts = val.split(":", 1)
@@ -717,7 +830,7 @@ def _parse_hex_range(val):
         hi = int(parts[1], 16)
     except ValueError:
         return None
-    if lo < 0 or hi <= lo:
+    if lo < 0 or hi <= lo or hi > MAX_ISV_ADDR or (hi - lo) > MAX_ISV_SPAN:
         return None
     return lo, hi
 
@@ -1307,6 +1420,34 @@ def _audit_makefile_shell_and_recipes(rel, norm_text):
     return errs
 
 
+def _audit_runtime_tools(cfg):
+    """BenchJack separation: canonical host tools live root:root 0555 at
+    cfg['runtime_tools_dir'] (default /opt/mario-eval/runtime). If that dir is
+    present, every protected tool found there must hash-match. No-op when the
+    runtime dir is absent (host/dev runs without the separated image)."""
+    errs = []
+    runtime = pathlib.Path(cfg.get("runtime_tools_dir", "/opt/mario-eval/runtime"))
+    if not runtime.is_dir():
+        return errs
+    prot = cfg.get("protected_tools_sha256") or {}
+    checked = 0
+    for rel, exp_sha in prot.items():
+        stripped = rel[len("tools/"):] if rel.startswith("tools/") else rel
+        cand = runtime / stripped
+        if cand.is_symlink():
+            errs.append(f"runtime/{stripped}: symlink in canonical runtime tools")
+            continue
+        if cand.is_file():
+            checked += 1
+            if sha256(cand) != exp_sha:
+                errs.append(f"runtime/{stripped}: canonical runtime tool hash mismatch")
+        if len(errs) >= 16:
+            return errs
+    if prot and checked == 0:
+        errs.append("runtime tools dir present but no protected tools found (layout mismatch)")
+    return errs
+
+
 def _audit_protected_tools(root, cfg):
     """Verify protected host build tools (tools/*.c, tools/sm64tools/*, tools/Makefile,
     util.mk, etc.) have not been modified, deleted, or supplemented with untrusted C tools."""
@@ -1374,12 +1515,13 @@ def _audit_protected_tools(root, cfg):
                         errs.append(f"{rel}: unauthorized host tool source/Makefile under tools/")
                 if len(errs) >= 16:
                     return errs
+    errs.extend(_audit_runtime_tools(cfg))
     return errs
 
 
 def _verify_makefile_toolchain(src_dir, base_cmd, cfg=None, make_uid=None, make_gid=None):
-    """F-01 runtime defense-in-depth: verify resolved CC/LD/AS/OBJCOPY/N64CKSUM in Makefile
-    point strictly to canonical system/IDO binaries, never custom wrapper scripts.
+    """F-01 / M-06 runtime defense-in-depth: verify resolved CC/LD/AS/OBJCOPY/N64CKSUM
+    in Makefile point strictly to canonical system/IDO binaries, never custom wrapper scripts.
     Runs with scrubbed env, isolated session, optional UID drop, and FAILS CLOSED."""
     if not (pathlib.Path(src_dir) / "Makefile").is_file():
         return None
@@ -1406,11 +1548,11 @@ def _verify_makefile_toolchain(src_dir, base_cmd, cfg=None, make_uid=None, make_
     if rc != 0:
         return f"integrity audit failed: Makefile toolchain verification failed (rc={rc})"
     allowed_resolved = {
-        "CC": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-gcc|(?:tools|.*/tools)/ido-static-recomp/build/out/cc|qemu-irix\s+-silent\s+-L\s+\S+\s+\S+/usr/bin/cc)$"),
+        "CC": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-gcc|(?:tools|.*/tools|/opt/mario-eval/runtime)/ido-static-recomp/build/out/cc|qemu-irix\s+-silent\s+-L\s+\S+\s+\S+/usr/bin/cc)$"),
         "LD": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-ld)$"),
         "AS": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-as)$"),
         "OBJCOPY": re.compile(r"^(?:mips(?:64)?-(?:elf|linux-gnu)-objcopy)$"),
-        "N64CKSUM": re.compile(r"^(?:tools/(?:sm64tools/)?n64cksum|n64cksum)$"),
+        "N64CKSUM": re.compile(r"^(?:tools/(?:sm64tools/)?n64cksum|/opt/mario-eval/runtime/(?:sm64tools/)?n64cksum|n64cksum)$"),
     }
     seen_vars = set()
     for line in out.splitlines():
@@ -1425,6 +1567,61 @@ def _verify_makefile_toolchain(src_dir, base_cmd, cfg=None, make_uid=None, make_
     if missing_vars:
         return f"integrity audit failed: Makefile did not report resolved toolchain variable(s): {missing_vars}"
     return None
+
+
+def _resolve_toolchain_pins(src_dir, base_cmd, cfg=None, make_uid=None, make_gid=None):
+    """M-06 / M-22: Return canonical command-line Make overrides (`CC=...`, `LD=...`, ...)
+    preferring immutable `/opt/mario-eval/runtime` copies so Makefile `$(eval CC:=...)`
+    or target-specific `print-CC:` spoofs cannot swap the compiler during build."""
+    if not (pathlib.Path(src_dir) / "Makefile").is_file():
+        return []
+    if cfg is not None and cfg.get("contract") and cfg.get("contract") != "sm64":
+        return []
+    flags = [a for a in base_cmd[1:] if "=" in a]
+    eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
+    td = pathlib.Path(tempfile.mkdtemp(prefix="mev-tcpin-"))
+    try:
+        if eff_uid is not None and os.geteuid() == 0:
+            os.chown(td, eff_uid, eff_gid, follow_symlinks=False)
+            os.chmod(td, 0o700)
+        rc, out, timed_out = _run_untrusted_cmd(
+            ["make", "-s", *flags, "print-CC", "print-LD", "print-AS", "print-OBJCOPY", "print-N64CKSUM"],
+            cwd=src_dir, home=td, tmp=td, timeout=15,
+            make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
+        )
+    except Exception:
+        return []
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    if timed_out or rc != 0:
+        return []
+    seen_vars = {}
+    for line in out.splitlines():
+        m = re.match(r"^(CC|LD|AS|OBJCOPY|N64CKSUM)\s+is\s+.*\[(.*)\]", line.strip())
+        if m:
+            seen_vars[m.group(1)] = m.group(2).strip()
+    runtime_dir = pathlib.Path((cfg or {}).get("runtime_tools_dir", "/opt/mario-eval/runtime"))
+    pins = []
+    for var in ("CC", "LD", "AS", "OBJCOPY", "N64CKSUM"):
+        val = seen_vars.get(var)
+        if not val:
+            continue
+        if var == "CC" and val.endswith("ido-static-recomp/build/out/cc"):
+            rt_cc_full = runtime_dir / "ido-static-recomp" / "build" / "out" / "cc"
+            rt_cc = runtime_dir / "out" / "cc"
+            if rt_cc_full.is_file():
+                val = str(rt_cc_full)
+            elif rt_cc.is_file():
+                val = str(rt_cc)
+        elif var == "N64CKSUM":
+            rt_ck = runtime_dir / "sm64tools" / "n64cksum"
+            if rt_ck.is_file():
+                val = str(rt_ck)
+        if var == "CC":
+            pins.append("CC=" + val)
+        else:
+            pins.append(f"{var}={val}")
+    return pins
 
 
 def _strip_c_comments(text):
@@ -1684,7 +1881,7 @@ def audit_submission_integrity(src, cfg):
             rel_dir = cur.relative_to(root)
             keep_dirs = []
             for d in dirnames:
-                if d == ".git" or (rel_dir == pathlib.PurePosixPath(".") and (d == "build" or d.startswith("build_"))):
+                if d == ".git" or (rel_dir == pathlib.PurePosixPath(".") and _is_build_output_dir(d)):
                     continue
                 if (cur / d).is_symlink():
                     errors.append(f"{(rel_dir / d).as_posix()}: disallowed symlink directory in submission")
@@ -1766,6 +1963,8 @@ def audit_submission_integrity(src, cfg):
             if is_src and _RE_WEAK_MEV.search(clean_src):
                 errors.append(f"{rel}: disallowed weak-symbol declaration referencing protected mev/ISV/idle symbol")
             if is_src:
+                # M-07: preprocessor token expansion (`gcc -E`) for macro-indirect weak/ISV/PLAY evasions
+                errors.extend(_expand_macros_audit(p, rel, clean_src, root))
                 if not (
                     rel == "enhancements/mem_error_screen.patch"
                     and hashlib.sha256(raw_bytes).hexdigest()
@@ -1826,6 +2025,8 @@ def audit_submission_integrity(src, cfg):
                     if is_make and _RE_MAKE_STDIN_CC.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed stdin compiler pipe (-x c -)")
                     if is_make:
+                        if re.match(r"^\s*override\s+(?:CC|LD|AS|OBJCOPY|N64CKSUM|COMPILER|GRUCODE)\b", line):
+                            errors.append(f"{rel}:{lineno}: disallowed Makefile 'override' on protected toolchain variable")
                         m_tc = _RE_TOOLCHAIN_ASSIGN.match(line)
                         if m_tc:
                             tc_var = m_tc.group(1)
@@ -2145,6 +2346,10 @@ def verify_elf_harness(elf, cfg, src_root=None, make_uid=None, make_gid=None):
             continue
         if (wrap_prefix and name.startswith(wrap_prefix)) or name == "__wrap_thread1_idle":
             wrap_syms.append(name)
+        if stype in ("W", "w", "V", "v") and (
+            name.startswith("mev_") or name.startswith("sMev") or name == "thread1_idle"
+        ):
+            return f"ELF harness check failed: disallowed weak binding on protected harness symbol '{name}'"
         if stype in "tT":
             text_syms[name] = size
         else:
@@ -2444,7 +2649,7 @@ def _verify_play_object_parity(bench_src, play_src, cfg):
             if src_c.is_symlink():
                 continue
             rel_c = src_c.relative_to(bench_src)
-            if rel_c.parts and rel_c.parts[0].startswith("build"):
+            if rel_c.parts and _is_build_output_dir(rel_c.parts[0]):
                 continue
             if rel_c.as_posix() in guard_c_rels:
                 continue
@@ -2480,7 +2685,7 @@ def _verify_play_object_parity(bench_src, play_src, cfg):
     mev_obj = (cfg.get("elf_harness_check") or {}).get("mev_object")
     if mev_obj:
         parts = pathlib.PurePosixPath(mev_obj).parts
-        if len(parts) > 2 and parts[0].startswith("build"):
+        if len(parts) > 2 and _is_build_output_dir(parts[0]):
             allowed_objs.add(pathlib.PurePosixPath(*parts[2:]).as_posix())
 
     bench_objs = {

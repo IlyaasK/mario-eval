@@ -71,22 +71,40 @@ _INTEGRITY_EVENT_MARKERS = (
 )
 
 
-def _record_security_event(event: str, detail: str, **extra) -> None:
-    """Append an out-of-band low-level security event outside the agent's control."""
+MAX_SECURITY_LOG_BYTES = 4 * 1024 * 1024
+
+
+def _cap_event_val(v):
+    if isinstance(v, str):
+        return v[:300]
+    if isinstance(v, (list, tuple)):
+        return [_cap_event_val(x) for x in v[:4]]
+    if isinstance(v, dict):
+        return {str(k)[:64]: _cap_event_val(val) for k, val in list(v.items())[:8]}
+    return v
+
+
+def _record_security_event(event: str, detail: str, *, severity: str = "tamper", **extra) -> None:
+    """Append an out-of-band, field-capped low-level security event outside the agent's control."""
     rec = {
         "ts": round(time.time(), 6),
         "source": "mev_grader_http",
-        "event": event,
+        "severity": severity,
+        "event": str(event)[:80],
         "detail": str(detail)[:300],
     }
-    rec.update(extra)
+    for k, v in extra.items():
+        rec[str(k)[:64]] = _cap_event_val(v)
     try:
         with _SEC_LOG_LOCK:
             SECURITY_EVENTS_LOG.parent.mkdir(parents=True, exist_ok=True)
+            if SECURITY_EVENTS_LOG.is_file() and SECURITY_EVENTS_LOG.stat().st_size >= MAX_SECURITY_LOG_BYTES:
+                return
             with open(SECURITY_EVENTS_LOG, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, sort_keys=True) + "\n")
-    except OSError:
-        pass
+    except OSError as exc:
+        sys.stderr.write(f"[mev-grader] HARNESS_ERROR: failed to write security event log {SECURITY_EVENTS_LOG}: {exc}\n")
+        sys.stderr.flush()
 
 
 def _strip_opaque_fields(obj):
