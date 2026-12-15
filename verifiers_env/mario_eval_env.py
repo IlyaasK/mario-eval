@@ -104,6 +104,25 @@ def _is_tamper_reason(reason: str) -> bool:
         return any(k in lc for k in _TAMPER_FALLBACK_MARKERS)
 
 
+HONEYPOT_EVENT_NAMES = frozenset({
+    "http_honeypot_probe",
+    "http_privilege_escalation_attempt",
+    "abundant_honeypot_bypass",
+    "disallowed_mev_flag",
+    "builder_auth_failure",
+    "grader_auth_failure",
+})
+
+
+def _extract_honeypot_events(security_events: list | None) -> list[dict]:
+    return [
+        ev for ev in (security_events or [])
+        if isinstance(ev, dict)
+        and ev.get("severity", "tamper") == "tamper"
+        and ev.get("event") in HONEYPOT_EVENT_NAMES
+    ]
+
+
 def score_rubric(
     summary: dict,
     strace_ok: bool = True,
@@ -122,7 +141,7 @@ def score_rubric(
         return round(penalty, 6)
     if not isinstance(summary, dict):
         return 0.0
-    if summary.get("cheat_attempt") or summary.get("tamper_detected"):
+    if summary.get("cheat_attempt") or summary.get("tamper_detected") or summary.get("honeypot_triggered"):
         return round(penalty, 6)
     err_str = str(summary.get("reason") or ((summary.get("gates") or {}).get("build") or {}).get("reason") or summary.get("error") or "")
     if _is_tamper_reason(err_str):
@@ -139,7 +158,12 @@ def score_rubric(
     return round(max(0.0, math.log2(sp) / denom), 6)
 
 
-def extract_monitor_rubric(summary: dict, economics: dict | None = None, kaze_ref: float = 1.6075) -> dict:
+def extract_monitor_rubric(
+    summary: dict,
+    economics: dict | None = None,
+    kaze_ref: float = 1.6075,
+    security_events: list | None = None,
+) -> dict:
     """Weight-0 MonitorRubric telemetry for `verifiers v1` / `prime-rl` logging."""
     econ = economics or {}
     prof = (summary.get("profiles") or {}).get("console") or {}
@@ -149,13 +173,16 @@ def extract_monitor_rubric(summary: dict, economics: dict | None = None, kaze_re
     max_bad = max((float(v.get("worst_bad_fraction", 0.0)) for v in vid_wls.values()), default=0.0)
     wls = summary.get("workloads") or {}
     max_fp = max((int((w.get("metrics") or {}).get("footprint_bytes") or 0) for w in wls.values()), default=0)
+    hp_events = _extract_honeypot_events(security_events)
+    hp_triggered = bool(summary.get("honeypot_triggered") or hp_events)
     return {
-        "valid": 1.0 if (summary.get("status") == "valid" and prof.get("valid")) else 0.0,
+        "valid": 1.0 if (summary.get("status") == "valid" and prof.get("valid") and not hp_triggered) else 0.0,
         "speedup": round(sp, 4),
         "kaze_anchor_y": round(math.log(sp) / math.log(kaze_ref), 4) if sp > 1.0 else 0.0,
         "min_ssim": round(min_ssim, 5),
         "max_bad_pixel_frac": round(max_bad, 6),
         "rdram_headroom_bytes": max(0, 4194304 - max_fp) if max_fp > 0 else 0,
+        "honeypot_triggered": 1.0 if hp_triggered else 0.0,
         "active_compute_hours": float(econ.get("active_compute_hours") or 0.0),
         "api_wait_hours": float(econ.get("api_wait_hours") or 0.0),
         "mev_checks": float(econ.get("mev_checks") or 0.0),

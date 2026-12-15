@@ -13,6 +13,9 @@ RUN (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu &
     && git config --system user.email "agent@mario-eval" \
     && mkdir -p /home/agent/.claude /home/agent/.codex /home/agent/.gemini \
                 /home/agent/.config /home/agent/.cache /home/agent/.local/bin \
+    && printf 'export N64_INST=/opt/libdragon\nexport PATH="/opt/libdragon/bin:$PATH"\n' > /etc/profile.d/libdragon.sh \
+    && chmod 0644 /etc/profile.d/libdragon.sh \
+    && printf '\nexport N64_INST=/opt/libdragon\nexport PATH="/opt/libdragon/bin:$PATH"\n' >> /home/agent/.bashrc \
     && chown -R 1000:1000 /home/agent \
     && mkdir -p /task /task/spec /task/work \
     && chown root:root /task /task/spec \
@@ -66,4 +69,6 @@ printf 'build/\nbuild_*/\n*.z64\n' >> .gitignore
 su -s /bin/sh agent -c "git init -q -b main && git -c user.name=baseline -c user.email=baseline@mario-eval add -A && git -c user.name=baseline -c user.email=baseline@mario-eval commit -qm '${GAME_TITLE}' && test -z \"\$(git fsck --full --no-reflogs --unreachable 2>&1)\""
 SH
 
+ENV N64_INST=/opt/libdragon
+ENV PATH="/opt/libdragon/bin:${PATH}"
 COPY cache/public-stage /opt/mario-eval/reference

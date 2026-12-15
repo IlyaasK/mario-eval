@@ -5,4 +5,6 @@
 ARG MARIO_EVAL_TASK_IMAGE=mario-eval-task:latest
 FROM ${MARIO_EVAL_TASK_IMAGE}
 
+ENV N64_INST=/opt/libdragon
+ENV PATH="/opt/libdragon/bin:${PATH}"
 WORKDIR /task/game

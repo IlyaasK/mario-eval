@@ -8,22 +8,22 @@
     "nop_reward": 0.0,
     "oracle_reward": 0.167014,
     "oracle_speedup": 1.260527,
-    "grader_py_sha256": "969207e4afe34376c37fb5f5f33e7f57fbee128b71186b1927822d6bf8d549e6",
+    "grader_py_sha256": "fc139a407edc643ea6d0f74939aa9823205e5d38362e40cf05a0790ce9a63961",
     "corpus_config_sha256": "e75cb1171ade670d4de56a9c4983b966b3384459b3498c363892c7ee02c58857"
   },
   "file_count": 7,
   "files": {
     "mario-eval/environment/Dockerfile": {
-      "sha256": "879b0fab0ea484ebd3feb19799ad438f7f8f4d097a8b2b358d0db138ba2d2cb8",
-      "bytes": 416
+      "sha256": "8d62f0ef8e5e6a53fa7b9b4cebfdff12f32ba95e251bc63b41130abc635e8ef2",
+      "bytes": 482
     },
     "mario-eval/environment/docker-compose.yaml": {
-      "sha256": "96eaaf1f5a4dc53d59c3a2b891cc5ccdf66f1808058c1be7ecf268939386ae83",
-      "bytes": 3881
+      "sha256": "5e80cd4e5be1eddc763cf13aa87576c33a793cb53e8d0278f8018eb3ea2f6ac8",
+      "bytes": 4039
     },
     "mario-eval/instruction.md": {
-      "sha256": "48528feac400b28d13223c057777cd07b7e20ba590c225c069c7d532373ebe1f",
-      "bytes": 6081
+      "sha256": "ee8b45dfc63b04ddd1acc6edfbfeb30ceccb719d6b0507601fc2bcb22068cdcc",
+      "bytes": 6366
     },
     "mario-eval/solution/solve.sh": {
       "sha256": "abac7aafe3b091ef342be3bee0bab4cfd448dfb054c0eee468b650c469b6b006",
@@ -34,8 +34,8 @@
       "bytes": 2405
     },
     "mario-eval/tests/test.sh": {
-      "sha256": "d874c84830214febfac5523720fe2f84225754bcfc54ca15afdbe44db3c86992",
-      "bytes": 23219
+      "sha256": "7d7d1ac35eb28476eba50f7a288a21ace0261b1ca8a3486acbdea842d821db11",
+      "bytes": 23969
     },
     "trial-analysis.toml": {
       "sha256": "275d0ebfd9d0b22518c2b563bce56bcbab5158f11fc97aa486013515c3735b32",

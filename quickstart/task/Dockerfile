@@ -14,4 +14,6 @@ RUN install -d -o 1000 -g 1000 /home/agent/.gemini/config /home/agent/.config/op
 
 USER agent
 ENV HOME=/home/agent
+ENV N64_INST=/opt/libdragon
+ENV PATH="/opt/libdragon/bin:${PATH}"
 WORKDIR /task/game

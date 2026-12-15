@@ -190,7 +190,11 @@ def _clean_make_env():
             file=sys.stderr,
         )
     env = {k: os.environ[k] for k in _MAKE_ENV_ALLOW if k in os.environ}
-    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    default_path = "/opt/libdragon/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    cur_path = env.get("PATH") or default_path
+    if pathlib.Path("/opt/libdragon/bin").is_dir() and "/opt/libdragon/bin" not in cur_path.split(":"):
+        cur_path = "/opt/libdragon/bin:" + cur_path
+    env["PATH"] = cur_path
     env["LANG"] = "C"
     env["LC_ALL"] = "C"
     return env
@@ -568,17 +572,23 @@ def print_time_remaining():
     print(f"time remaining: {span}{note}")
 
 
-def _load_metrics_and_base(out_dir, workload):
+def _load_metrics_and_base(out_dir, workload, exit_on_error=True):
     sys.path.insert(0, "/opt/mario-eval")
     from grader.grade import load_run, metrics
     res_file = out_dir / "result.json"
     if not res_file.is_file():
-        print(json.dumps({"workload": workload, "status": "runner_timeout_or_error"}, indent=1))
-        sys.exit(1)
+        err_obj = {"workload": workload, "status": "runner_timeout_or_error"}
+        if exit_on_error:
+            print(json.dumps(err_obj, indent=1))
+            sys.exit(1)
+        return err_obj, None, None, None
     result = json.loads(res_file.read_text())
     if result["status"] != "completed":
-        print(json.dumps({"workload": workload, **result}, indent=1))
-        sys.exit(1)
+        err_obj = {"workload": workload, **result}
+        if exit_on_error:
+            print(json.dumps(err_obj, indent=1))
+            sys.exit(1)
+        return err_obj, None, None, None
     run_data = load_run(out_dir)
     m = metrics(run_data)
     ref = load_run(CACHE / "runs" / workload)
@@ -591,7 +601,8 @@ def summarize(out_dir, workload, full_frames=240, as_json=False, cfg=None):
     result, run_data, m, base = _load_metrics_and_base(out_dir, workload)
     frames = len(run_data["rows"])
     if as_json:
-        print(json.dumps({"workload": workload, "frames": frames, "metrics": m, "baseline": base}, indent=1))
+        payload = _sanitize_for_server({"workload": workload, "frames": frames, "metrics": m, "baseline": base})
+        print(json.dumps(payload, indent=1))
         return
     if frames != full_frames:
         print(f"NOTE: {frames}-frame quick run — compare only against {frames}-frame runs (`mev check` grades {full_frames} frames).")
@@ -695,13 +706,19 @@ def _run_one_n64(rom, w_id, rpath, out_dir, frames, iargs, profile_path=None, me
     if profile_path is not None:
         cmd += ["--profile", str(profile_path)]
     try:
-        r = sh(cmd, stderr=subprocess.PIPE, text=True, timeout=wall_timeout)
+        r = sh(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=wall_timeout)
+        stdout_text = r.stdout or ""
         stderr_text = r.stderr or ""
         rc = r.returncode
     except subprocess.TimeoutExpired as exc:
+        stdout_text = (exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
         stderr_text = (exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""))
         print(f"ERROR: n64run timed out after {wall_timeout}s on {w_id} (likely boot/frame hang)", file=sys.stderr)
         rc = 124
+    if stdout_text.strip():
+        for line in stdout_text.splitlines():
+            if line.strip():
+                print(line, file=sys.stderr)
 
     skip_block = 0
     rdram_coh_shown = 0
@@ -753,16 +770,35 @@ def run_all_workloads(args):
         wid = w["id"]
         wdir = out / wid
         _run_one_n64(rom, wid, CORPUS / w["replay"], wdir, frames, iargs, metrics_only=True)
-        return wid, _load_metrics_and_base(wdir, wid)
+        return wid, _load_metrics_and_base(wdir, wid, exit_on_error=False)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         results = dict(pool.map(_go, pub_wls))
 
+    failed = {wid: res for wid, (res, rd, _m, _b) in results.items() if rd is None}
+    if failed:
+        if args.json:
+            payload = _sanitize_for_server({
+                "frames": frames,
+                "status": "error",
+                "errors": failed,
+                "workloads": {
+                    wid: {"metrics": m, "baseline": b}
+                    for wid, (_res, rd, m, b) in results.items()
+                    if rd is not None
+                },
+            })
+            print(json.dumps(payload, indent=1))
+        else:
+            for wid, err_res in failed.items():
+                print(f"ERROR: workload {wid} failed: {json.dumps(err_res)}", file=sys.stderr)
+        sys.exit(1)
+
     if args.json:
-        payload = {
+        payload = _sanitize_for_server({
             "frames": frames,
             "workloads": {wid: {"metrics": m, "baseline": b} for wid, (_res, _rd, m, b) in results.items()},
-        }
+        })
         print(json.dumps(payload, indent=1))
         return
 
@@ -812,6 +848,7 @@ def run(args, profile=False):
     _run_one_n64(rom, args.workload, replay(args.workload), out / "run", frames, iargs, profile_path=samples_path, metrics_only=True)
 
     if profile:
+        prof_stream = sys.stderr if getattr(args, "json", False) else sys.stdout
         top_n = getattr(args, "top", 25) or 25
         elf = find_elf(cfg)
         if elf:
@@ -823,13 +860,13 @@ def run(args, profile=False):
             sample_frames = max(1, frames - 1)
             # 1. CPU time by function (excluding idle range from busy denominator)
             if samples.exists() and samples.stat().st_size:
-                print(f"CPU busy time by function ({sample_frames} frames, sampled, cache & uncached stalls included):", flush=True)
+                print(f"CPU busy time by function ({sample_frames} frames, sampled, cache & uncached stalls included):", file=prof_stream, flush=True)
                 cmd = [sys.executable, symbolize, str(samples), str(nm),
                        "--top", str(top_n), "--frames", str(sample_frames), "--with-sizes"]
                 for r in iranges:
                     cmd += ["--exclude-range", r]
-                sh(cmd)
-                print(flush=True)
+                sh(cmd, stdout=prof_stream)
+                print(file=prof_stream, flush=True)
             if not getattr(args, "brief", False):
                 sections = [
                     (pathlib.Path(str(samples) + ".dmiss"), f"D-cache misses by faulting PC ({sample_frames} frames)", False),
@@ -841,18 +878,18 @@ def run(args, profile=False):
                 for path, title, by_data in sections:
                     if not path.exists() or not path.stat().st_size:
                         continue
-                    print(title + ":", flush=True)
+                    print(title + ":", file=prof_stream, flush=True)
                     cmd = [sys.executable, symbolize, str(path), str(nm),
                            "--top", str(top_n), "--frames", str(sample_frames), "--with-sizes"]
                     if by_data:
                         cmd.append("--by-data-symbol")
-                    sh(cmd)
-                    print(flush=True)
+                    sh(cmd, stdout=prof_stream)
+                    print(file=prof_stream, flush=True)
                 imiss = pathlib.Path(str(samples) + ".imiss")
                 if imiss.exists() and imiss.stat().st_size:
-                    print("Top 16 KB I-cache set conflict pairs (same addr mod 0x4000):", flush=True)
-                    sh([sys.executable, symbolize, str(imiss), str(nm), "--icache-conflicts", "--top", "12"])
-                    print(flush=True)
+                    print("Top 16 KB I-cache set conflict pairs (same addr mod 0x4000):", file=prof_stream, flush=True)
+                    sh([sys.executable, symbolize, str(imiss), str(nm), "--icache-conflicts", "--top", "12"], stdout=prof_stream)
+                    print(file=prof_stream, flush=True)
     summarize(out / "run", args.workload, full_frames=cfg["frames"], as_json=getattr(args, "json", False), cfg=cfg)
     if not getattr(args, "json", False):
         if os.environ.get("MEV_SERVER_MODE") != "1":
@@ -1104,9 +1141,17 @@ def check(args):
         except Exception:
             pass
 
-    if as_json and s is not None:
-        print(json.dumps(_sanitize_for_server(s), indent=2))
-        sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
+    if as_json:
+        if s is not None:
+            print(json.dumps(_sanitize_for_server(s), indent=2))
+            sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
+        err_payload = {
+            "status": "error",
+            "returncode": r.returncode,
+            "detail": _scrub_text_for_server((r.stdout or "").strip()) or "grader produced no summary.json",
+        }
+        print(json.dumps(_sanitize_for_server(err_payload), indent=2))
+        sys.exit(r.returncode or 1)
 
     if s is not None:
         try:

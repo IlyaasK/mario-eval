@@ -29,5 +29,6 @@ RUN if [ -f /opt/mario-eval/.runtime-staging/runtime.empty ]; then \
       && chmod -R a-w,a+rX /opt/mario-eval/runtime \
       && find /opt/mario-eval/runtime -type d -exec chmod 0555 {} +; \
     fi
+ENV PATH="/opt/libdragon/bin:${PATH}"
 ENV PYTHONPATH=/opt/mario-eval
 WORKDIR /work

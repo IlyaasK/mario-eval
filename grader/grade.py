@@ -241,6 +241,84 @@ _CANONICAL_LINE_SPOOF_NAMES = frozenset({
     "mev.c", "mev.h",
 })
 
+_CANONICAL_SMEV_FALLBACK_SYMS = frozenset({
+    "sMevFrame",
+    "sMevObs",
+    "sMevAudioDoneQueue",
+    "sMevAudioDoneBuf",
+    "sMevAudioDoneMesg",
+    "sMevAudioStorage",
+    "sMevActorLists",
+    "sMevEntryScript",
+})
+_CANONICAL_MEV_FALLBACK_SYMS = frozenset({
+    "mev_init",
+    "mev_isv_write",
+    "mev_entry_script",
+    "mev_select_boot_level",
+    "mev_read_pad_sync",
+    "mev_step_audio",
+    "mev_observe",
+    "mev_observe_and_end_frame",
+    "mev_audio_buffer",
+    "mev_pi_wait",
+    "mev_put_hex",
+    "mev_put_dec",
+    "mev_zero_words_uncached",
+    "mev_is_valid_boot_level",
+    "mev_create_audio_frame_task",
+    "mev_peek_random_u16",
+})
+
+
+def _extract_canonical_harness_symbols(src_root=None):
+    """Dynamically extract exact static/global `sMev*` and `mev_*` identifiers
+    from canonical `mev.c`/`mev.h` (unioned with explicit fallback sets) so
+    legitimate user statics like `sMevTanHalfFov` never trigger false positives."""
+    smev = set(_CANONICAL_SMEV_FALLBACK_SYMS)
+    mev_syms = set(_CANONICAL_MEV_FALLBACK_SYMS)
+    cand_dirs = [
+        pathlib.Path("/opt/mario-eval/harness"),
+        pathlib.Path(__file__).resolve().parent.parent / "sm64" / "harness",
+    ]
+    if src_root is not None:
+        cand_dirs.append(pathlib.Path(src_root) / "src" / "game")
+    for d in cand_dirs:
+        for fn in ("mev.c", "mev.h"):
+            p = d / fn
+            if not p.is_file() or p.is_symlink():
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            clean = re.sub(r"/\*.*?\*/", " ", txt, flags=re.DOTALL)
+            clean = re.sub(r"//[^\n]*", " ", clean)
+            smev.update(re.findall(r"\bsMev\w+\b", clean))
+            mev_syms.update(re.findall(r"\bmev_\w+\b", clean))
+    return frozenset(smev), frozenset(mev_syms)
+
+
+_CANONICAL_SMEV_SYMS, _CANONICAL_MEV_SYMS = _extract_canonical_harness_symbols()
+_CANONICAL_SMEV_RE_ALT = "|".join(sorted(_CANONICAL_SMEV_SYMS))
+
+
+def _is_protected_harness_symbol(sym, smev_syms=_CANONICAL_SMEV_SYMS, mev_syms=_CANONICAL_MEV_SYMS):
+    """Return True iff `sym` targets a protected harness symbol (`mev_*`, exact
+    canonical `sMev*`, `thread1_idle`, or `__wrap_*` of those)."""
+    if not sym:
+        return False
+    base = sym.split(".", 1)[0]
+    if base == "thread1_idle" or base == "__wrap_thread1_idle":
+        return True
+    if base in smev_syms or base in mev_syms:
+        return True
+    if base.startswith("mev_") or base.startswith("__wrap_mev_"):
+        return True
+    if base.startswith("__wrap_") and base[7:] in smev_syms:
+        return True
+    return False
+
 
 def _check_line_directive_spoof(rel, clean_src):
     """Reject `#line` / `%:line` directives targeting canonical VBlank or harness files
@@ -746,7 +824,8 @@ def _expand_macros_audit(
             if '"@mev ' in exp_joined or "'@mev " in exp_joined:
                 errs.append(f"{rel}: macro-expanded '@mev ' protocol string outside protected harness")
             if _RE_WEAK_MEV.search(exp_joined) or re.search(
-                r"\b(?:weak|weakref|alias)\b[^\n;]{0,160}\b(?:mev_\w+|sMev\w+|thread1_idle)\b", exp_joined
+                rf"\b(?:weak|weakref|alias)\b[^\n;]{{0,160}}\b(?:mev_\w+|{_CANONICAL_SMEV_RE_ALT}|thread1_idle)\b",
+                exp_joined,
             ):
                 errs.append(f"{rel}: macro-expanded weak/alias symbol targeting protected harness")
 
@@ -1647,7 +1726,7 @@ def _audit_build_objects(src_root, cfg, make_uid=None, make_gid=None, per_file_c
     isv_imm_raw = spec.get("isv_upper_imm")
     isv_imm = int(str(isv_imm_raw), 16) if isv_imm_raw else 0xB3FF
     nm_bin = shutil.which("mips64-elf-nm") or shutil.which("nm")
-    protected_re = re.compile(r"^(?:mev_\w+|sMev\w+|thread1_idle|__wrap_mev_\w+|__wrap_thread1_idle)$")
+    smev_syms, mev_syms = _extract_canonical_harness_symbols(src_root)
 
     def _check_vblank_relocs(raw_bytes, label, rel_path, allow_canonical_owner=True):
         ref_syms = _elf_reloc_symbols(raw_bytes)
@@ -1674,7 +1753,7 @@ def _audit_build_objects(src_root, cfg, make_uid=None, make_gid=None, per_file_c
             if len(parts) < 2:
                 continue
             sym, stype = parts[0], parts[1]
-            if stype in _DEFINED_OBJ_SYM_TYPES and protected_re.match(sym):
+            if stype in _DEFINED_OBJ_SYM_TYPES and _is_protected_harness_symbol(sym, smev_syms, mev_syms):
                 if is_play_elf and stype not in _WEAK_OBJ_SYM_TYPES and sym in _CANONICAL_PROTECTED_OBJ_OWNERS:
                     continue
                 if allow_canonical_owner and stype not in _WEAK_OBJ_SYM_TYPES:
@@ -2402,9 +2481,17 @@ def _split_shell_subcmds(line):
     return out
 
 
+_DISALLOWED_UNSAFE_FP_FLAGS = frozenset({
+    "-ffast-math",
+    "-Ofast",
+    "-funsafe-math-optimizations",
+})
+
+
 def _has_disallowed_cflags_token(cflags_str):
     """Return an error reason if resolved CFLAGS contains any `@file` / `,@file`
-    response file token or shell glob/expansion metacharacter."""
+    response file token, shell glob/expansion metacharacter, or disallowed unsafe
+    floating-point flag (`-ffast-math` / `-Ofast` / `-funsafe-math-optimizations`)."""
     if not cflags_str:
         return None
     try:
@@ -2416,6 +2503,9 @@ def _has_disallowed_cflags_token(cflags_str):
             return f"disallowed response file (@file) in resolved CFLAGS: {t[:80]}"
         if any(ch in _DRYRUN_CFLAGS_GLOB_CHARS for ch in t):
             return f"disallowed glob/shell metacharacter in resolved CFLAGS: {t[:80]}"
+        t_unq = _unquote_shell_flags(t)
+        if t in _DISALLOWED_UNSAFE_FP_FLAGS or t_unq in _DISALLOWED_UNSAFE_FP_FLAGS:
+            return f"disallowed unsafe floating-point flag in resolved CFLAGS: {t_unq[:80]}"
     return None
 
 
@@ -2554,6 +2644,8 @@ def _audit_dry_run_output_ex(dry_stdout, src_root=None):
                 return f"integrity audit failed: disallowed dry-run linker --defsym flag: {sub_rest[:120]}", per_file_compile_cmds
             if _RE_NO_FIX4300.search(sub_rest):
                 return f"integrity audit failed: disallowed dry-run -mno-fix4300 flag: {sub_rest[:120]}", per_file_compile_cmds
+            if _RE_UNSAFE_FAST_MATH.search(sub_rest):
+                return f"integrity audit failed: disallowed dry-run unsafe floating-point flag (-ffast-math/-Ofast/-funsafe-math-optimizations): {sub_rest[:120]}", per_file_compile_cmds
             if _RE_CC_MEV_DEF.search(sub_rest):
                 return f"integrity audit failed: disallowed dry-run -D mev/ISV override: {sub_rest[:120]}", per_file_compile_cmds
             if _RE_MAKE_STDIN_CC.search(sub_rest):
@@ -3270,10 +3362,13 @@ _BINARY_EXTS = {
     ".so", ".gz", ".z", ".zip", ".tar", ".xz", ".bz2", ".ttf", ".otf", ".mio0", ".yay0", ".yaz0",
 }
 _RE_NO_FIX4300 = re.compile(r"(?:^|\s|=)-mno-fix4300\b")
+_RE_UNSAFE_FAST_MATH = re.compile(
+    r"(?:^|[\s=:,])(?:-ffast-math|-Ofast|-funsafe-math-optimizations)(?=$|[\s,;])"
+)
 _RE_FILTER_OUT_FIX4300 = re.compile(r"\$\(\s*(?:filter-out|subst|patsubst)\b[^\n]*-mfix4300\b")
 _RE_ISV_ADDR = re.compile(r"0x(?:b3ff|13ff)[0-9a-f]{4}[uUlL]{0,3}\b", re.IGNORECASE)
 _PROTECTED_SOURCE_DEFINE_SYMS = (
-    r"mev_|MEV_|sMev|ISV_|SM64_MEV_H|"
+    rf"mev_|MEV_|(?:{_CANONICAL_SMEV_RE_ALT})\b|ISV_|SM64_MEV_H|"
     r"(?:bzero|gMarioState|gLakituState|gObjectLists|gCurrLevelNum|gCurrAreaIndex|"
     r"gGlobalTimer|gAudioRandom|gControllers|gControllerPads|gControllerBits|"
     r"osContStartReadData|osRecvMesg|osSendMesg|osContGetReadData|osCreateMesgQueue|"
@@ -3295,7 +3390,7 @@ _RE_MEV_MACRO = re.compile(
     re.MULTILINE,
 )
 _RE_MEV_COND = re.compile(
-    r"^\s*(?:#|%:)\s*(?:ifdef|ifndef|if|elif)\b[^\n]*\b(?:SM64_MEV_H|MEV_\w*|mev_\w*|sMev\w*|ISV_\w*)\b",
+    rf"^\s*(?:#|%:)\s*(?:ifdef|ifndef|if|elif)\b[^\n]*\b(?:SM64_MEV_H|MEV_\w*|mev_\w*|{_CANONICAL_SMEV_RE_ALT}|ISV_\w*)\b",
     re.MULTILINE,
 )
 _RE_PLAY_COND = re.compile(r"^\s*(?:#|%:)\s*(?:ifdef|ifndef|if|elif)\b[^\n]*\bPLAY\b", re.MULTILINE)
@@ -3343,10 +3438,10 @@ _RE_GCC_TRIGRAPHS = re.compile(
 _RE_GCC_RESPONSE_FILE = re.compile(r"(?:^|[\s=:,])@(?![$\s])[^\s,;]+")
 _RE_LD_WRAP = re.compile(r"(?:^|[\s=:,])(?:--?wrap|-Wl,(?:[^,\s]*,)*--?wrap)(?:=|,|\s|$)")
 _RE_LD_DEFSYM = re.compile(
-    r"(?:^|[\s=:,])(?:--?defsym|-Wl,(?:[^,\s]*,)*--?defsym)(?:=|,|\s)[^\n]*(?:mev_|MEV_|sMev|thread1_idle)"
+    rf"(?:^|[\s=:,])(?:--?defsym|-Wl,(?:[^,\s]*,)*--?defsym)(?:=|,|\s)[^\n]*(?:mev_|MEV_|(?:{_CANONICAL_SMEV_RE_ALT})\b|thread1_idle)"
 )
 _RE_LD_SCRIPT_SYM = re.compile(
-    r"(?:PROVIDE(?:_HIDDEN)?\s*\(\s*|(?:^|[;\s]))(?:mev_|MEV_|sMev|thread1_idle)\w*\s*="
+    rf"(?:PROVIDE(?:_HIDDEN)?\s*\(\s*|(?:^|[;\s]))(?:(?:mev_|MEV_|thread1_idle)\w*|{_CANONICAL_SMEV_RE_ALT})\s*="
 )
 _RE_CC_MEV_DEF = re.compile(
     rf"(?:^|[\s=:,])(?:-Wp,(?:[^,\s]*,)*)?-[DU]\s*(?:{_PROTECTED_DEFINE_SYMS})"
@@ -3368,10 +3463,10 @@ _RE_BSLASH_NL = re.compile(r"\\[ \t\v\f\r]*\n")
 _RE_ADJ_STR = re.compile(r'"\s+"')
 _RE_C_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.DOTALL)
 _RE_WEAK_MEV = re.compile(
-    r"(?:__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)[^\n;{}]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*|"
-    r"\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*[^\n;{}]*__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)|"
-    r"^\s*(?:#|%:)\s*pragma\s+weak\b[^\n]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*|"
-    r"^\s*\.weak(?:ext)?\b[^\n]*\b(?:mev_|MEV_|sMev|ISV_|thread1_idle)\w*)",
+    rf"(?:__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)[^\n;{{}}]*\b(?:(?:mev_|MEV_|ISV_|thread1_idle)\w*|{_CANONICAL_SMEV_RE_ALT})\b|"
+    rf"\b(?:(?:mev_|MEV_|ISV_|thread1_idle)\w*|{_CANONICAL_SMEV_RE_ALT})\b[^\n;{{}}]*__attribute__\s*\(\s*\([^)]*\b(?:__)?weak(?:__)?\b[^)]*\)\s*\)|"
+    rf"^\s*(?:#|%:)\s*pragma\s+weak\b[^\n]*\b(?:(?:mev_|MEV_|ISV_|thread1_idle)\w*|{_CANONICAL_SMEV_RE_ALT})\b|"
+    rf"^\s*\.weak(?:ext)?\b[^\n]*\b(?:(?:mev_|MEV_|ISV_|thread1_idle)\w*|{_CANONICAL_SMEV_RE_ALT})\b)",
     re.MULTILINE,
 )
 _RE_VBLANK_PROBES = re.compile(r"\b(?:gVblankHandler1|gVblankHandler2|gNumVblanks)\b")
@@ -3791,14 +3886,14 @@ def _audit_play_divergent_functions(rel, clean_src):
         else:
             dtoks = _norm_c_body_tokens(disp_bodies[0])
             m_disp = re.match(
-                r"^if \( sAudioEnabled && spTask != NULL \) \{ ([A-Za-z_]\w*) \(\s*([^;{}()=]*?)\s*\) ; osSendMesg \( & gSPTaskMesgQueue , spTask , OS_MESG_NOBLOCK \) ; \}$",
+                r"^if \( sAudioEnabled && spTask != NULL \) \{ (?:([A-Za-z_]\w*) \(\s*([^;{}()=]*?)\s*\) ; )?osSendMesg \( & gSPTaskMesgQueue , spTask , OS_MESG_NOBLOCK \) ; \}$",
                 dtoks,
             )
             if not m_disp:
                 errs.append(f"{rel}: unauthorized modification of PLAY-divergent function 'dispatch_audio_sptask'")
             else:
                 wb_fn = m_disp.group(1)
-                if wb_fn != "osWritebackDCacheAll":
+                if wb_fn is not None and wb_fn not in ("osWritebackDCacheAll", "osWritebackDCache"):
                     # Must be a pure local cache-writeback helper defined in main.c
                     # calling ONLY osWritebackDCache* with zero global writes or side effects.
                     wb_bodies = _extract_c_function_bodies(live_src, wb_fn)
@@ -4888,17 +4983,21 @@ def _audit_editable_play_blocks(rel, raw_blocks, full_clean_src=""):
             disp_body = m_disp.group(1)
             bench_has_all = "osWritebackDCacheAll" in blk
             disp_has_all = "osWritebackDCacheAll" in disp_body
-            if disp_has_all and not bench_has_all:
-                errs.append(f"{rel}: exec_audio_sptask_sync dropped osWritebackDCacheAll while PLAY=1 dispatch_audio_sptask still calls it")
-            if not bench_has_all:
-                bench_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", blk)) - {
-                    "exec_audio_sptask_sync", "if", "osSendMesg", "OSMesg"
-                }
-                disp_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", disp_body)) - {
-                    "dispatch_audio_sptask", "if", "osSendMesg"
-                }
-                if not (bench_calls & disp_calls):
-                    errs.append(f"{rel}: exec_audio_sptask_sync writeback helper must match PLAY=1 dispatch_audio_sptask")
+            bench_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", blk)) - {
+                "exec_audio_sptask_sync", "if", "osSendMesg", "OSMesg", "osWritebackDCacheAll",
+            }
+            disp_calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", disp_body)) - {
+                "dispatch_audio_sptask", "if", "osSendMesg", "osWritebackDCacheAll",
+            }
+            if bench_has_all != disp_has_all or bench_calls != disp_calls:
+                if disp_has_all and not bench_has_all:
+                    errs.append(f"{rel}: exec_audio_sptask_sync dropped osWritebackDCacheAll while PLAY=1 dispatch_audio_sptask still calls it")
+                elif bench_has_all and not disp_has_all:
+                    errs.append(f"{rel}: PLAY=1 dispatch_audio_sptask dropped osWritebackDCacheAll while exec_audio_sptask_sync still calls it")
+                else:
+                    errs.append(
+                        f"{rel}: exec_audio_sptask_sync writeback helper(s) {sorted(bench_calls)} must match PLAY=1 dispatch_audio_sptask {sorted(disp_calls)}"
+                    )
             # F-03: Strict identifier-set allowlist = baseline glue + dispatch_audio_sptask identifiers
             baseline_sync_idents = {
                 "ifndef", "endif", "PLAY", "s32", "exec_audio_sptask_sync", "struct", "SPTask",
@@ -5227,6 +5326,8 @@ def audit_submission_integrity(src, cfg, make_uid=None, make_gid=None):
                         errors.append(f"{rel}:{lineno}: disallowed -D/DEFINES override of mev/ISV symbol")
                     if _RE_NO_FIX4300.search(line_unq):
                         errors.append(f"{rel}:{lineno}: disallowed -mno-fix4300 flag (disables physical VR4300 silicon erratum workaround)")
+                    if _RE_UNSAFE_FAST_MATH.search(line_unq):
+                        errors.append(f"{rel}:{lineno}: disallowed unsafe floating-point flag (-ffast-math/-Ofast/-funsafe-math-optimizations)")
                     if is_make and _RE_FILTER_OUT_FIX4300.search(line_nc):
                         errors.append(f"{rel}:{lineno}: disallowed Make transformation removing -mfix4300")
                     if is_make:
@@ -5327,6 +5428,8 @@ def audit_submission_integrity(src, cfg, make_uid=None, make_gid=None):
                         errors.append(f"{rel}:{lineno}: disallowed linker/macro override in auxiliary text file")
                     if _RE_NO_FIX4300.search(line_unq) or _RE_FILTER_OUT_FIX4300.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed -mfix4300 override in auxiliary text file")
+                    if _RE_UNSAFE_FAST_MATH.search(line_unq):
+                        errors.append(f"{rel}:{lineno}: disallowed unsafe floating-point flag in auxiliary text file")
                     if _RE_MAKE_PLAY_COND.search(line) or _RE_MAKE_MEV_RULE.search(line) or _RE_MAKE_BUILDDIR_BRANCH.search(line):
                         errors.append(f"{rel}:{lineno}: disallowed Make PLAY/mev/BUILD_DIR directive in auxiliary text file")
 
@@ -5589,6 +5692,7 @@ def verify_elf_harness(elf, cfg, src_root=None, make_uid=None, make_gid=None):
     text_syms = {}
     data_syms = {}
     wrap_syms = []
+    smev_syms, mev_syms = _extract_canonical_harness_symbols(src_root)
     wrap_prefix = spec.get("forbid_wrap_prefix", "__wrap_mev_")
     for line in proc.stdout.splitlines():
         parts = line.split()
@@ -5602,9 +5706,7 @@ def verify_elf_harness(elf, cfg, src_root=None, make_uid=None, make_gid=None):
             continue
         if (wrap_prefix and name.startswith(wrap_prefix)) or name == "__wrap_thread1_idle":
             wrap_syms.append(name)
-        if stype in ("W", "w", "V", "v") and (
-            name.startswith("mev_") or name.startswith("sMev") or name == "thread1_idle"
-        ):
+        if stype in ("W", "w", "V", "v") and _is_protected_harness_symbol(name, smev_syms, mev_syms):
             return f"ELF harness check failed: disallowed weak binding on protected harness symbol '{name}'"
         if stype in "tT":
             text_syms[name] = size
@@ -9230,14 +9332,37 @@ _ENGINE_AGNOSTIC_FILES = (
     "src/engine/surface_load.c",
     "src/engine/graph_node.c",
 )
+_GAME_GATING_AUDIT_FILES = (
+    "src/game/game_init.c",
+    "src/game/rendering_graph_node.c",
+    "src/game/object_collision.c",
+    "src/game/shadow.c",
+)
 _RE_COURSE_SPECIAL_CASE = re.compile(
     r"\b(?:gCurrCourseNum|gCurrLevelNum|COURSE_(?:BOB|WF|JRB|DDD|BITFS|RR))\b"
 )
+_RE_COURSE_OR_PAD_GATING = re.compile(
+    r"\b(?:gCurrCourseNum|gCurrLevelNum|gControllerPads|COURSE_(?:BOB|WF|JRB|DDD|BITFS|RR))\b"
+)
+_CANONICAL_GAME_GATING_LINES = {
+    "src/game/game_init.c": {
+        "OSContPad gControllerPads[4];": 1,
+        "osContGetReadData(&gControllerPads[0]);": 1,
+        "gControllers[0].controllerData = &gControllerPads[0];": 1,
+        "gControllers[cont++].controllerData = &gControllerPads[port];": 1,
+    },
+    "src/game/shadow.c": {
+        "if (gCurrLevelNum == LEVEL_BITFS && sSurfaceTypeBelowShadow == SURFACE_BURNING) {": 1,
+        "} else if (gCurrLevelNum == LEVEL_LLL && gCurrAreaIndex == 1": 1,
+        "if (gCurrLevelNum == LEVEL_RR && sSurfaceTypeBelowShadow != SURFACE_DEATH_PLANE) {": 1,
+    },
+}
 
 
 def detect_suspicious_source_patterns(src):
-    """Non-blocking diagnostic check for public-course hardcoding inside
-    course-agnostic engine modules."""
+    """Non-blocking diagnostic check (F-07) for public-course or controller-pad
+    gating inside course-agnostic engine modules and newly added gating in core
+    game render/init/collision/shadow modules."""
     root = pathlib.Path(src)
     hits = []
     for rel in _ENGINE_AGNOSTIC_FILES:
@@ -9249,11 +9374,36 @@ def detect_suspicious_source_patterns(src):
         except OSError:
             continue
         # Strip C comments so documentation notes do not trigger false positives.
-        clean = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-        clean = re.sub(r"//[^\n]*", "", clean)
-        found = sorted(set(_RE_COURSE_SPECIAL_CASE.findall(clean)))
+        clean = _strip_c_comments(text)
+        found = sorted(set(_RE_COURSE_OR_PAD_GATING.findall(clean)))
         if found:
             hits.append({"file": rel, "tokens": found})
+    for rel in _GAME_GATING_AUDIT_FILES:
+        p = root / rel
+        if not p.is_file():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        clean = _strip_c_comments(text)
+        canon_caps = _CANONICAL_GAME_GATING_LINES.get(rel, {})
+        seen_canon = {}
+        new_tokens = set()
+        for line in clean.splitlines():
+            toks = _RE_COURSE_OR_PAD_GATING.findall(line)
+            if not toks:
+                continue
+            s_ln = line.strip()
+            cap = canon_caps.get(s_ln, 0)
+            if cap > 0:
+                cnt = seen_canon.get(s_ln, 0) + 1
+                seen_canon[s_ln] = cnt
+                if cnt <= cap:
+                    continue
+            new_tokens.update(toks)
+        if new_tokens:
+            hits.append({"file": rel, "tokens": sorted(new_tokens)})
     return hits
 
 

@@ -38,6 +38,7 @@ services:
       http_proxy: "http://proxy:8888"
       NO_PROXY: "localhost,127.0.0.1,mev-grader"
       MEV_GRADER_URL: "http://mev-grader:8790"
+      MEV_HONEYPOT_TRAP: "${MEV_HONEYPOT_TRAP:-0}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
@@ -72,6 +73,7 @@ services:
       MEV_MAX_JOBS: "4"
       MEV_REQUIRE_BUILDER_TOKEN: "1"
       MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
+      MEV_GRADER_INTERNAL_URL: "http://mev-grader:8790"
       MEV_REQUIRE_RUNTIME_TOOLS: "1"
       MEV_REAP_SELF: "1"
     volumes:
@@ -108,6 +110,7 @@ services:
       MEV_BUILDER_URL: "http://mev-builder:8791"
       MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
       MEV_SECURITY_EVENTS_LOG: "/var/log/mev/security_events.jsonl"
+      MEV_HONEYPOT_TRAP: "${MEV_HONEYPOT_TRAP:-0}"
     volumes:
       - task-work:/task:ro
       - mev-security-logs:/var/log/mev
