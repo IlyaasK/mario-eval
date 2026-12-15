@@ -20,9 +20,11 @@
 ARG GRADER_IMAGE=mario-eval-grader:latest
 ARG CORE_IMAGE=mario-eval:latest
 ARG BUILDER_IMAGE=mario-eval-builder:latest
+ARG TASK_BASE=mario-eval-task-base:latest
 
 FROM ${CORE_IMAGE} AS core_src
 FROM ${BUILDER_IMAGE} AS builder_src
+FROM ${TASK_BASE} AS runtime_src
 FROM ${GRADER_IMAGE}
 
 USER root
@@ -32,12 +34,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends strace \
     && chmod 0770 /var/log/mev
 COPY --from=core_src --chown=root:root /opt/mario-eval/harness /opt/mario-eval/harness
 COPY --from=builder_src --chown=root:root /opt/mario-eval/build-config.json /opt/mario-eval/build-config.json
+COPY --from=runtime_src --chown=root:root /opt/mario-eval/runtime /opt/mario-eval/runtime
 COPY --chown=root:root harbor/mario-eval/tests/ /tests/
 
 # Lock down verifier secrets so Phase A (`nobody`, 65534:65534) has ZERO read access,
-# while keeping grader/harness/build-config readable for Phase A clean-room compilation.
+# while keeping grader/harness/runtime/build-config readable for Phase A clean-room compilation.
 RUN chmod 755 /opt/mario-eval \
     && chmod -R a+rX /opt/mario-eval/grader /opt/mario-eval/harness /opt/mario-eval/tools \
+    && chmod -R a-w,a+rX /opt/mario-eval/runtime \
+    && find /opt/mario-eval/runtime -type d -exec chmod 0555 {} + \
     && chmod 644 /opt/mario-eval/build-config.json \
     && chown -R root:root /opt/mario-eval/reference /opt/mario-eval/corpus /tests \
     && chmod 700 /opt/mario-eval/reference /opt/mario-eval/corpus /tests \
@@ -45,5 +50,6 @@ RUN chmod 755 /opt/mario-eval \
 
 ENV HOME=/root
 ENV PYTHONPATH=/opt/mario-eval
+ENV MEV_REQUIRE_RUNTIME_TOOLS=1
 WORKDIR /task/game
 CMD ["sleep", "infinity"]

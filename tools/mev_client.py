@@ -269,9 +269,14 @@ def call_grader(argv, skip_build=False, replay_text=None, exit_on_done=True):
         payload["replay_text"] = replay_text
     body = json.dumps(payload).encode("utf-8")
 
+    headers = {"Content-Type": "application/json", "Content-Length": str(len(body))}
+    grader_token = os.environ.get("MEV_GRADER_TOKEN", "")
+    if grader_token:
+        headers["X-Mev-Grader-Token"] = grader_token
+
     conn = http.client.HTTPConnection(host, port, timeout=3600)
     try:
-        conn.request("POST", "/mev", body=body, headers={"Content-Type": "application/json", "Content-Length": str(len(body))})
+        conn.request("POST", "/mev", body=body, headers=headers)
         resp = conn.getresponse()
         if resp.status != 200:
             err = resp.read().decode("utf-8", errors="replace")

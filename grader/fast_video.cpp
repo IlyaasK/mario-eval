@@ -1423,9 +1423,11 @@ static inline bool ends_with(const std::string& s, const char* suf) {
 }
 
 static inline bool is_build_filename(const std::string& fname) {
-    if (fname == "Makefile" || fname == "makefile" || fname == "GNUmakefile") return true;
+    if (fname == "Makefile" || fname == "makefile" || fname == "GNUmakefile"
+        || fname == ".make_options") return true;
     if (fname.rfind("Makefile.", 0) == 0) return true;
-    if (ends_with(fname, ".mk") || ends_with(fname, ".ld") || ends_with(fname, ".ld.in")
+    if (ends_with(fname, ".mk") || ends_with(fname, ".d")
+        || ends_with(fname, ".ld") || ends_with(fname, ".ld.in")
         || ends_with(fname, ".sh") || ends_with(fname, ".py")) {
         return true;
     }
@@ -1437,8 +1439,24 @@ static inline bool is_source_filename(const std::string& fname) {
         || ends_with(fname, ".h") || ends_with(fname, ".H")
         || ends_with(fname, ".s") || ends_with(fname, ".S")
         || ends_with(fname, ".inc") || ends_with(fname, ".inc.c")
+        || ends_with(fname, ".inl") || ends_with(fname, ".def")
         || ends_with(fname, ".cc") || ends_with(fname, ".cpp")
         || ends_with(fname, ".cxx") || ends_with(fname, ".hpp");
+}
+
+static inline bool has_hash_line_directive(const std::string& s) {
+    size_t pos = 0;
+    while ((pos = s.find('#', pos)) != std::string::npos) {
+        size_t j = pos + 1;
+        while (j < s.size() && (s[j] == ' ' || s[j] == '\t')) ++j;
+        if (j + 4 <= s.size() && std::memcmp(s.data() + j, "line", 4) == 0) {
+            if (j + 4 == s.size() || (!std::isalnum(static_cast<unsigned char>(s[j + 4])) && s[j + 4] != '_')) {
+                return true;
+            }
+        }
+        ++pos;
+    }
+    return false;
 }
 
 static inline bool ci_contains(const std::string& hay, const char* needle_lower, size_t nlen) {
@@ -1476,7 +1494,7 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         return is_prebuilt_binary_ext(fname) ? 2 : 0;
     }
     const bool is_elf = (n0 >= 4 && head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F');
-    const bool is_ar = (n0 >= 8 && std::memcmp(head, "!<arch>\n", 8) == 0);
+    const bool is_ar = (n0 >= 8 && (std::memcmp(head, "!<arch>\n", 8) == 0 || std::memcmp(head, "!<thin>\n", 8) == 0));
     if (is_elf || is_ar || is_prebuilt_binary_ext(fname)) {
         ::close(fd);
         return 2;
@@ -1499,14 +1517,20 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         return 1;
     }
 
-    // Strip backslash-newline continuations (C translation phase 2)
+    // Strip backslash + optional whitespace (including \v, \f, \r) + newline continuations
+    // (ISO C phase 2 + GCC backslash-whitespace-newline continuation extension).
     std::string norm;
     if (raw.find('\\') != std::string::npos) {
         norm.reserve(raw.size());
         for (size_t i = 0; i < raw.size(); ++i) {
-            if (raw[i] == '\\' && i + 1 < raw.size()) {
-                if (raw[i + 1] == '\n') { i += 1; continue; }
-                if (raw[i + 1] == '\r' && i + 2 < raw.size() && raw[i + 2] == '\n') { i += 2; continue; }
+            if (raw[i] == '\\') {
+                size_t j = i + 1;
+                while (j < raw.size() && (raw[j] == ' ' || raw[j] == '\t'
+                                          || raw[j] == '\v' || raw[j] == '\f'
+                                          || raw[j] == '\r')) {
+                    ++j;
+                }
+                if (j < raw.size() && raw[j] == '\n') { i = j; continue; }
             }
             norm.push_back(raw[i]);
         }
@@ -1521,17 +1545,36 @@ static int file_needs_python_audit(const std::string& full_path, const std::stri
         "gCurrAreaIndex", "gGlobalTimer", "gAudioRandom", "gControllers",
         "gControllerPads", "gControllerBits",
         "gVblankHandler1", "gVblankHandler2", "gNumVblanks",
-        "gGameVblankHandler", "sSoundVblankHandler", "weak",
-        "osContStartReadData", "osRecvMesg", "mev_create_audio_frame_task",
-        "exec_audio_sptask_sync", "VIRTUAL_TO_PHYSICAL", "ACTIVE_FLAG_DEACTIVATED",
-        "-include", "-imacros", "-Xpreprocessor", "--wrap", "--defsym",
+        "gGameVblankHandler", "sSoundVblankHandler", "gProfilerFrameData",
+        "numSoundTimes", "numVblankTimes", "weak",
+        "osContStartReadData", "osRecvMesg", "osSendMesg", "osViSetEvent",
+        "osSetEventMesg", "osSpTaskYield", "osSpTaskLoad", "osSpTaskStartGo",
+        "osGetTime", "mev_create_audio_frame_task", "exec_audio_sptask_sync",
+        "stub_main_2", "stub_main_3", "handle_vblank", "handle_sp_complete",
+        "handle_dp_complete", "start_sptask", "set_vblank_handler",
+        "setup_mesg_queues", "receive_new_tasks", "interrupt_gfx_sptask",
+        "thread3_main", "thread4_sound", "dispatch_audio_sptask",
+        "create_next_audio_frame_task", "create_next_audio_buffer",
+        "profiler_log_vblank_time", "profiler_log_thread4_time",
+        "profiler_log_gfx_time", "profiler_log_thread5_time",
+        "VIRTUAL_TO_PHYSICAL", "ACTIVE_FLAG_DEACTIVATED",
+        "-include", "--include", "-imacros", "--imacros", "-iquote", "-isystem",
+        "--sysroot", "-sysroot", "-Xpreprocessor", "-Wp,",
+        "--wrap", "-wrap", "--defsym", "-defsym",
+        "-B", "--prefix", "-prefix", "-specs", "--specs", "-fplugin", "-wrapper",
+        "--plugin", "-plugin", "-Xlinker", "-Xassembler",
+        "-trigraphs", "--trigraphs", "-ansi", "--ansi", "-std=c", "--std=c", "-std=iso", "--std=iso",
         "-mno-fix4300", "-mfix4300", "BUILD_DIR", "MAKECMDGOALS", "DEFINES",
         "filter-out", "subst", "patsubst", "-x ", "environ", "getenv",
         "thread1_idle",
+        "##", "%:", "%:%:", "?\?=", "?\?/", "?\?'", "?\?(", "?\?)", "?\?!", "?\?<", "?\?>", "?\?-",
+        "#line", "_Pragma", "__attribute__", "alias",
+        "0xB3", "0xb3", "0XB3", "0x13", "0X13", "\\x40", "\\100",
     };
     for (const char* k : kNeedles) {
         if (norm.find(k) != std::string::npos) return 1;
     }
+    if (has_hash_line_directive(norm)) return 1;
     // Case-insensitive ISViewer MMIO hex prefixes (0xB3FFxxxx / 0x13FFxxxx)
     if (ci_contains(norm, "b3ff", 4) || ci_contains(norm, "13ff", 4)) return 1;
     return 0;
@@ -1581,6 +1624,14 @@ extern "C" int audit_prefilter_tree(
             if (cur_rel.empty() && (sname == "build" || sname.rfind("build_", 0) == 0)) continue;
             std::string child_full = cur_full + "/" + sname;
             std::string child_rel = cur_rel.empty() ? sname : (cur_rel + "/" + sname);
+            if (sname.find('$') != std::string::npos) {
+                immediate_records.push_back("$\t" + child_rel);
+            } else if (
+                (!sname.empty() && (sname[0] == '-' || sname[0] == '@'))
+                || sname.find_first_of("*?[]`") != std::string::npos
+            ) {
+                immediate_records.push_back("N\t" + child_rel);
+            }
             struct stat st;
             if (::lstat(child_full.c_str(), &st) != 0) continue;
             if (S_ISLNK(st.st_mode)) {

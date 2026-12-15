@@ -1,4 +1,4 @@
-# Harbor multi-container clean-room topology for Mario Eval v6.1.
+# Harbor multi-container clean-room topology for Mario Eval v6.6.
 #
 #   main        Agent sandbox (`mario-eval-task:latest`): N64 toolchain + US SM64 source.
 #               NO grader thresholds, NO reference caches, NO held-out replays.
@@ -7,9 +7,12 @@
 #               the LLM inference API host only) during agent.run().
 #   mev-builder Secret-free build sidecar (`mario-eval-builder:latest`): canonical harness +
 #               compiler toolchain only; mounts `task-work:/task:ro` on internal `buildnet`.
+#               NO security-log volume mount (returns security events in-band to `mev-grader`,
+#               which is the sole writer to `/var/log/mev/security_events.jsonl`).
 #   mev-grader  Isolated clean-room grading sidecar (`mario-eval-grader:latest`): patched
 #               ares N64 emulator + grader + reference cache. Delegates untrusted builds
-#               to `mev-builder` over `buildnet`; mounts `task-work:/task:ro`.
+#               to `mev-builder` over `buildnet` using `X-Mev-Builder-Token`; mounts
+#               `task-work:/task:ro` and is the SOLE writer to `mev-security-logs`.
 #
 # Prerequisite: build local images once with `./scripts/build-images.sh` using your own
 # legally obtained US Super Mario 64 ROM (`./sm64/setup.sh <rom.z64>`).
@@ -21,7 +24,8 @@ services:
     working_dir: /task/game
     cap_drop: [ALL]
     pids_limit: 512
-    mem_limit: 8g
+    cpus: "${MEV_TASK_CPUS:-4.0}"
+    mem_limit: "${MEV_TASK_MEM_LIMIT:-8g}"
     tmpfs:
       - /tmp:rw,nosuid,nodev,size=2g
     security_opt:
@@ -42,16 +46,21 @@ services:
         condition: service_started
     user: "1000:1000"
     cap_drop: [ALL]
+    pids_limit: 512
+    cpus: "${MEV_BUILDER_CPUS:-4.0}"
+    mem_limit: "${MEV_BUILDER_MEM_LIMIT:-8g}"
     security_opt:
       - no-new-privileges:true
     networks: [buildnet]
     environment:
       MEV_JOBS: "${MEV_JOBS:-4}"
       MEV_MAX_JOBS: "${MEV_MAX_JOBS:-4}"
-      MEV_SECURITY_EVENTS_LOG: "/var/log/mev/security_events.jsonl"
+      MEV_REQUIRE_BUILDER_TOKEN: "1"
+      MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
+      MEV_REQUIRE_RUNTIME_TOOLS: "1"
+      MEV_REAP_SELF: "1"
     volumes:
       - task-work:/task:ro
-      - mev-security-logs:/var/log/mev
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8791/health').read()"]
       interval: 2s
@@ -68,6 +77,9 @@ services:
         condition: service_healthy
     user: "1000:1000"
     cap_drop: [ALL]
+    pids_limit: 512
+    cpus: "${MEV_GRADER_CPUS:-4.0}"
+    mem_limit: "${MEV_GRADER_MEM_LIMIT:-8g}"
     security_opt:
       - no-new-privileges:true
     networks: [default, buildnet]
@@ -75,6 +87,7 @@ services:
       MEV_JOBS: "${MEV_JOBS:-4}"
       MEV_MAX_JOBS: "${MEV_MAX_JOBS:-4}"
       MEV_BUILDER_URL: "http://mev-builder:8791"
+      MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
       MEV_SECURITY_EVENTS_LOG: "/var/log/mev/security_events.jsonl"
     volumes:
       - task-work:/task:ro

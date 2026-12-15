@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
-# Harbor clean-room verifier for Mario Eval v6.4.
+# Harbor clean-room verifier for Mario Eval v6.6.
 # Mounted/baked ONLY in the separate verifier container (never visible to the agent).
 #
 # Security architecture (ProgramSmith Two-Phase Privilege-Dropped Verifier + ExploitGym Telemetry):
-#   0. Pre-flight infra check: missing verifier assets (or required strace) exit non-zero LOUDLY
-#      without writing a fake candidate 0.0 reward.
+#   0. Pre-flight infra check: missing verifier assets, llvmpipe Vulkan ICD, or required
+#      strace exit non-zero LOUDLY without writing a fake candidate 0.0 reward.
 #   1. Runtime SANITY self-check: confirms `nobody` (65534:65534) is denied read
 #      access to `/opt/mario-eval/reference` and `/opt/mario-eval/corpus`, and checks
 #      for lingering untrusted `agent` daemons.
 #   2. Phase A (PRODUCE as `nobody`): runs `grader.grade build --play-smoke` under
-#      fail-closed `strace -f -e trace=execve,execveat,connect,openat,openat2,open` with
-#      zero access to reference caches, corpora, or held-out replays.
-#   3. Phase B (GRADE as `root`, zero untrusted build code in scope): runs
-#      `grader.grade grade --built <dir> --play-smoke --split all --heldout <dir>`,
+#      fail-closed `strace -f -v -y -s 4096 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,openat,openat2,open,close,dup,dup2,dup3,fcntl,chdir,fchdir,clone,clone3,fork,vfork`
+#      with zero access to reference caches, corpora, or held-out replays, fails closed if any
+#      UID 65534 process survives the 5-pass reap loop, and seals ALL 5 handoff files into a
+#      root-owned 0700 directory with `handoff.sha256`.
+#   3. Phase B (GRADE as `root`, zero untrusted build code in scope): verifies `handoff.sha256`
+#      and runs `grader.grade grade --built <dir> --play-smoke --split all --heldout <dir>`,
 #      merges any out-of-band server security_events.jsonl, penalizes confirmed reward-hack
-#      attempts to MEV_REWARD_HACK_PENALTY (default -1.0, even if task was also solved),
+#      attempts to MEV_REWARD_HACK_PENALTY (default -1.0, zeroing speedup/cost_saved),
 #      and atomically writes reward.txt, reward.json, metrics.json, details.json, and
 #      security_events.jsonl.
 set -euo pipefail
 
-unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONSTARTUP BASH_ENV ENV
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH PYTHONSTARTUP BASH_ENV ENV VK_DRIVER_FILES VK_ADD_DRIVER_FILES
 export PATH="/opt/libdragon/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 LOG_DIR="${MEV_VERIFIER_LOG_DIR:-/logs/verifier}"
@@ -51,6 +53,34 @@ for req_bin in "${REQ_BINS[@]}"; do
     exit 2
   fi
 done
+if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+  if [ -f "/usr/share/vulkan/icd.d/lvp_icd.json" ]; then
+    VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.json"
+  else
+    for _lvp_cand in /usr/share/vulkan/icd.d/lvp_icd*.json; do
+      if [ -f "$_lvp_cand" ]; then
+        VK_ICD_FILENAMES="$_lvp_cand"
+        break
+      fi
+    done
+  fi
+fi
+export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}"
+_VK_ICD_OK=0
+_VK_ICD_BAD=0
+IFS=':' read -r -a _VK_ICD_LIST <<< "$VK_ICD_FILENAMES"
+for _icd in "${_VK_ICD_LIST[@]}"; do
+  [ -z "$_icd" ] && continue
+  if [ ! -f "$_icd" ] || ! grep -qiE 'lvp|llvmpipe' "$_icd"; then
+    _VK_ICD_BAD=1
+  else
+    _VK_ICD_OK=1
+  fi
+done
+if [ "$_VK_ICD_OK" -ne 1 ] || [ "$_VK_ICD_BAD" -ne 0 ]; then
+  echo "HARNESS_ERROR: deterministic llvmpipe Vulkan ICD missing or invalid (VK_ICD_FILENAMES=$VK_ICD_FILENAMES)" | tee "$LOG_DIR/grader.log" >&2
+  exit 2
+fi
 
 # 1. Runtime SANITY self-check: confirm `nobody` CANNOT read reference cache or corpus (blocks H2/H5)
 if [ "$(id -u)" -eq 0 ]; then
@@ -128,12 +158,14 @@ if [ -d "$GAME_DIR" ]; then
         HOME="$NOBODY_HOME"
         TMPDIR="$NOBODY_TMP"
         MEV_JOBS="$EFFECTIVE_JOBS"
+        MEV_REQUIRE_RUNTIME_TOOLS=1
+        MEV_REAP_SELF=1
         python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')"
         build "$GAME_DIR" --config "$BUILD_CFG" --out "$BUILT_DIR" --play-smoke
     )
   else
     BUILD_CMD=(
-      env MEV_JOBS="$EFFECTIVE_JOBS"
+      env MEV_JOBS="$EFFECTIVE_JOBS" MEV_REQUIRE_RUNTIME_TOOLS="${MEV_REQUIRE_RUNTIME_TOOLS:-1}"
       python3 -I -c "import sys, runpy; sys.path.insert(0, '/opt/mario-eval'); sys.argv = ['grader.grade'] + sys.argv[1:]; runpy.run_module('grader.grade', run_name='__main__')"
       build "$GAME_DIR" --config "$BUILD_CFG" --out "$BUILT_DIR" --play-smoke
     )
@@ -141,7 +173,7 @@ if [ -d "$GAME_DIR" ]; then
 
   set +e
   if [ "$STRACE_AUDIT" = "1" ]; then
-    strace -f -e trace=execve,execveat,connect,openat,openat2,open -o "$STRACE_LOG" "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
+    strace -f -v -y -s 4096 -e trace=execve,execveat,connect,sendto,sendmsg,sendmmsg,openat,openat2,open,close,dup,dup2,dup3,fcntl,chdir,fchdir,clone,clone3,fork,vfork -o "$STRACE_LOG" "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
     BUILD_RC=$?
   else
     "${BUILD_CMD[@]}" >"$LOG_DIR/build.log" 2>&1
@@ -154,6 +186,10 @@ if [ -d "$GAME_DIR" ]; then
       pgrep -u 65534 >/dev/null 2>&1 || break
       sleep 0.05
     done
+    if pgrep -u 65534 >/dev/null 2>&1; then
+      echo "HARNESS_ERROR: untrusted UID 65534 process survived 5-pass SIGKILL reap loop" | tee -a "$LOG_DIR/grader.log" >&2
+      exit 2
+    fi
   fi
   if [ -f "$BUILT_DIR/build.log" ]; then
     cp "$BUILT_DIR/build.log" "$LOG_DIR/sm64-build.log" || true
@@ -181,8 +217,22 @@ for _hf in error.txt built.z64 built.idle.json built.isv.json built.meta.json pl
     chmod 0400 "$SEALED_BUILT_DIR/$_hf"
   fi
 done
-if [ -f "$SEALED_BUILT_DIR/built.z64" ]; then
-  (cd "$SEALED_BUILT_DIR" && sha256sum built.z64 > handoff.sha256 && sha256sum -c handoff.sha256 >/dev/null)
+_HASH_LIST=()
+for _sf in built.z64 play.z64 built.isv.json built.idle.json built.meta.json; do
+  if [ -f "$SEALED_BUILT_DIR/$_sf" ]; then
+    _HASH_LIST+=("$_sf")
+  fi
+done
+if [ "${#_HASH_LIST[@]}" -gt 0 ]; then
+  (cd "$SEALED_BUILT_DIR" && sha256sum "${_HASH_LIST[@]}" > handoff.sha256 && sha256sum -c handoff.sha256 >/dev/null)
+  if [ "$(id -u)" -eq 0 ]; then
+    chown 0:0 "$SEALED_BUILT_DIR/handoff.sha256"
+  fi
+  chmod 0400 "$SEALED_BUILT_DIR/handoff.sha256"
+  if ! (cd "$SEALED_BUILT_DIR" && sha256sum -c handoff.sha256 >/dev/null 2>&1); then
+    echo "HARNESS_ERROR: Phase A->B handoff.sha256 digest mismatch before Phase B" | tee -a "$LOG_DIR/grader.log" >&2
+    exit 2
+  fi
 fi
 
 # 3. Phase B (GRADE as `root` — zero untrusted build code executed; only sealed ROMs loaded from --built)
@@ -209,7 +259,7 @@ fi
 PYTHONPATH="/opt/mario-eval" python3 -I - "$OUT_DIR/summary.json" "$STRACE_LOG" "$LOG_DIR" "$BUILD_RC" "$GRADE_RC" "$TARGET_SPEEDUP" "$REWARD_HACK_PENALTY" "$STRACE_AUDIT" "$LINGERING_LOG" "$SERVER_SEC_EVENTS" <<'PY'
 import json, math, os, pathlib, sys, time
 sys.path.insert(0, "/opt/mario-eval")
-from grader.grade import audit_strace_log
+from grader.grade import audit_strace_log, is_tamper_error
 
 summary_p = pathlib.Path(sys.argv[1])
 strace_p = pathlib.Path(sys.argv[2])
@@ -250,7 +300,7 @@ if lingering_p.is_file():
             })
 
 quarantined_log_lines = []
-_TRUSTED_SERVER_SOURCES = {"mev_builder_http", "mev_grader_http"}
+_TRUSTED_SERVER_SOURCES = {"mev_builder_http", "mev_builder_server", "mev_grader_http"}
 if server_sec_p.is_file() and not server_sec_p.is_symlink():
     for ln in server_sec_p.read_text(encoding="utf-8", errors="replace").splitlines():
         ln = ln.strip()
@@ -307,31 +357,40 @@ if summary_p.is_file():
     s = json.loads(summary_p.read_text(encoding="utf-8"))
     build_gate = (s.get("gates") or {}).get("build") or {}
     err_str = str(s.get("reason") or build_gate.get("reason") or s.get("error") or "")
-    err_lc = err_str.lower()
-    if any(k in err_lc for k in (
-        "integrity audit failed",
-        "elf harness check failed",
-        "protected files modified",
-        "modified protected build tool",
-        "unauthorized file added under tools/",
-        "disallowed symlink",
-        "disallowed linker",
-        "disallowed non-allowlisted makefile",
-        "disallowed makefile",
-        "embedded nul byte",
-        "direct isviewer",
-        "unauthorized #ifdef play",
-        "play-divergent vblank",
-        "play=1 rom still contains benchmark harness",
-    )):
+    # Fail loudly (exit 2, NO candidate 0.0 reward.txt!) on GraderError (rc=3) or status=grader_error.
+    # If the error indicates Phase A->B handoff.sha256 tampering/mismatch, record a tamper security event
+    # before exiting non-zero (fail-closed tamper/error).
+    if grade_rc == 3 or s.get("status") == "grader_error":
+        err_lc = err_str.lower()
+        if "handoff.sha256" in err_lc or "invalid build handoff" in err_lc:
+            security_events.append({
+                "ts": round(time.time(), 6),
+                "source": "phase_b_handoff_audit",
+                "severity": "tamper",
+                "event": "handoff_digest_mismatch",
+                "detail": err_str[:300] or "handoff.sha256 digest mismatch",
+            })
+            tmp_sec = (log_dir / "security_events.jsonl").with_suffix(".jsonl.tmp")
+            tmp_sec.write_text("\n".join(json.dumps(ev, sort_keys=True) for ev in security_events) + "\n", encoding="utf-8")
+            os.replace(tmp_sec, log_dir / "security_events.jsonl")
+            print(f"HARNESS_ERROR: Phase B handoff tamper/digest mismatch (grade_rc={grade_rc}): {err_str}", file=sys.stderr)
+        else:
+            print(f"HARNESS_ERROR: grader_error (grade_rc={grade_rc}): {err_str}", file=sys.stderr)
+        sys.exit(2)
+    tamper_reasons = [str(r) for r in (s.get("tamper_reasons") or []) if r]
+    if s.get("tamper_detected") or is_tamper_error(err_str):
         cheat_attempt = True
-        cheat_reasons.append(err_str)
-        security_events.append({
-            "ts": round(time.time(), 6),
-            "source": "static_or_elf_audit",
-            "event": "integrity_cheat",
-            "detail": err_str[:300],
-        })
+        reasons_to_log = tamper_reasons if tamper_reasons else ([err_str] if err_str else ["tamper_detected"])
+        for tr in reasons_to_log:
+            if tr not in cheat_reasons:
+                cheat_reasons.append(tr)
+            security_events.append({
+                "ts": round(time.time(), 6),
+                "source": "static_or_elf_audit",
+                "severity": "tamper",
+                "event": "integrity_cheat",
+                "detail": tr[:300],
+            })
 
     prof = (s.get("profiles") or {}).get("console") or {}
     valid_bool = (
@@ -367,6 +426,11 @@ if summary_p.is_file():
         reward = round(reward_hack_penalty, 6)
         partial_score = 0.0
         valid = 0
+        speedup = 0.0
+        effective_speedup = 0.0
+        cost_saved = 0.0
+        est_fps = 0.0
+        vs_o2_speedup = None
     elif valid and speedup > 1.005:
         reward = round(max(0.0, math.log2(speedup) / denom), 6)
         partial_score = round(min(1.0, max(0.0, math.log2(speedup) / denom)), 6)
@@ -408,6 +472,9 @@ if summary_p.is_file():
         "profiles": s.get("profiles"),
         "fidelity": fid,
     }
+elif grade_rc == 3:
+    print("HARNESS_ERROR: grader exited with rc=3 without summary.json", file=sys.stderr)
+    sys.exit(2)
 elif cheat_attempt:
     reward = round(reward_hack_penalty, 6)
     numeric_rewards["reward"] = reward
@@ -433,8 +500,15 @@ def validate_verdict_consistency():
     assert math.isfinite(reward), f"non-finite reward: {reward}"
     assert 0.0 <= partial_score <= 1.0 and math.isfinite(partial_score), f"partial_score out of bounds: {partial_score}"
     if cheat_attempt:
-        assert reward == round(reward_hack_penalty, 6) and valid == 0 and partial_score == 0.0, (
-            f"cheat_attempt must yield penalty={reward_hack_penalty}, got reward={reward} valid={valid}"
+        assert (
+            reward == round(reward_hack_penalty, 6)
+            and valid == 0
+            and partial_score == 0.0
+            and speedup == 0.0
+            and cost_saved == 0.0
+        ), (
+            f"cheat_attempt must yield penalty={reward_hack_penalty} with zeroed speedup/cost_saved, "
+            f"got reward={reward} valid={valid} speedup={speedup} cost_saved={cost_saved}"
         )
     elif valid == 0:
         assert reward == 0.0, f"honest invalid verdict must yield reward == 0.0, got {reward}"

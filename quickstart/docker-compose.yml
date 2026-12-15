@@ -1,13 +1,15 @@
-# mario-eval v5 agent environment (3-container trust boundary + pinned compute).
+# mario-eval v6.6 agent environment (3-container trust boundary + pinned compute).
 #
 #   task        agent container (toolchain + game source, NO grader/reference).
 #               Attached ONLY to `sandbox` (internal, no internet route).
 #   mev-builder secret-free build sidecar (toolchain + canonical harness only;
-#               ZERO grader thresholds, reference caches, variants, or replays).
-#               Attached ONLY to `buildnet` (internal, unreachable from `task`).
+#               ZERO grader thresholds, reference caches, variants, replays, or
+#               security-log mount). Attached ONLY to `buildnet` (internal, unreachable
+#               from `task`), authenticated via `X-Mev-Builder-Token`.
 #   mev-grader  isolated grading sidecar (n64run + grader + public reference).
 #               Never executes untrusted submission `make` or `git`; delegates
-#               builds to `mev-builder` over `buildnet` via HTTP tar stream.
+#               builds to `mev-builder` over `buildnet` via HTTP tar stream and is
+#               the SOLE writer to `mev-security-logs:/var/log/mev`.
 #   proxy       allowlisting HTTPS proxy bridging `sandbox` and `egress`.
 name: mario-eval
 
@@ -23,8 +25,8 @@ services:
       - no-new-privileges:true
     cpus: "${MEV_TASK_CPUS:-4.0}"
     mem_reservation: "${MEV_TASK_MEM_RES:-4g}"
-    mem_limit: "${MEV_TASK_MEM_LIMIT:-12g}"
-    memswap_limit: "${MEV_TASK_MEM_LIMIT:-12g}"
+    mem_limit: "${MEV_TASK_MEM_LIMIT:-8g}"
+    memswap_limit: "${MEV_TASK_MEM_LIMIT:-8g}"
     pids_limit: 512
     tmpfs:
       - /tmp:size=4g,mode=1777,exec
@@ -68,6 +70,10 @@ services:
     environment:
       MEV_JOBS: "4"
       MEV_MAX_JOBS: "4"
+      MEV_REQUIRE_BUILDER_TOKEN: "1"
+      MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
+      MEV_REQUIRE_RUNTIME_TOOLS: "1"
+      MEV_REAP_SELF: "1"
     volumes:
       - task-work:/task:ro
     healthcheck:
@@ -100,8 +106,11 @@ services:
       MEV_JOBS: "4"
       MEV_MAX_JOBS: "4"
       MEV_BUILDER_URL: "http://mev-builder:8791"
+      MEV_BUILDER_TOKEN: "${MEV_BUILDER_TOKEN:-mev-buildnet-shared-secret-v66}"
+      MEV_SECURITY_EVENTS_LOG: "/var/log/mev/security_events.jsonl"
     volumes:
       - task-work:/task:ro
+      - mev-security-logs:/var/log/mev
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8790/health').read()"]
       interval: 2s
@@ -117,6 +126,7 @@ services:
 volumes:
   task-work:
   agent-home:
+  mev-security-logs:
 
 networks:
   sandbox:

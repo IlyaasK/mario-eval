@@ -41,9 +41,9 @@ AGENT_CMD='claude -p --dangerously-skip-permissions' \
   ./run-agent.sh --hours 24 --profile console --heldout /private/replays
 ```
 
-## v4 Harness & Suite Design
+## v6.6 Harness & Suite Design
 
 - **Generic `(level, act)` boot selector (`mev_select_boot_level`)**: Holding `S` (`START_BUTTON`) on Frame 0 decodes any valid SM64 `level` (`4..36` excluding stubs `{25, 32, 35}`) from `{6:1, 4:2, 2:4, 8:8, B:16, A:32}` and `act` (`1..6`) from `1 + {Z:1, L:2, u:4}`, without leaking which courses or acts are in the private held-out set. Without `S`, the 6 public single-button shortcuts (`.`=`bob`, `L`=`wf`, `R`=`jrb`, `u`=`ddd`, `d`=`bitfs`, `Z`=`rr`) boot Act 1.
-- **0% Public / 100% Held-Out Weight**: The 6 public courses are purely for local profiling and `mev check`; 100% of the final score comes from 20 private held-out trajectories (`75%` scripted multi-course/multi-act routes + `25%` seeded random-input mash routes across 18 SM64 courses).
+- **0% Public / 100% Held-Out Weight**: The 6 public courses are purely for local profiling and `mev check`; 100% of the final score comes from private held-out trajectories (14 scripted multi-course/multi-act routes plus 6 OOD stress routes with `--ood-stress` at `75%` combined weight, plus 6 seeded random-input mash routes across 18 SM64 courses at `25%` weight — 26 held-out routes total).
 - **Differential Oracle (`mev diff` & `mev stress`)**: `export-public` stages `baseline.z64` into `/opt/mario-eval/reference/`, allowing agents to differentially test arbitrary custom replays (`mev diff <replay.txt>`) and random-input stress tests (`mev stress`) against the unmodified baseline ROM offline.
-- **Accepted Visual Variants**: `full-detail`, `no-lod`, `f3dex2`, `ra-zb-opa`, and `rr-statics` (individually or combined) are precomputed and verified with whole-frame `3×3` `±2/31` pixel tolerance (`<= 0.2%`) and 16×16 block-SSIM (`>= 0.98`).
+- **Accepted Visual Variants (6 total)**: `full-detail`, `no-lod`, `f3dex2`, `ra-zb-opa`, `ra-zb-opa-layers`, and `rr-statics` (individually or combined) are precomputed and verified with whole-frame `3×3` `±2/31` pixel tolerance (`<= 0.10%` worst frame, `<= 0.025%` mean, MAE `<= 0.5/255`) and 16×16 block-SSIM (`>= 0.98`, worst frame `>= 0.85`).

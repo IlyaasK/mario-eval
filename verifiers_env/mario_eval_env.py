@@ -1,4 +1,4 @@
-"""Prime Intellect `verifiers v1` dual-use RLVR & Evaluation adapter for Mario Eval v6.0.
+"""Prime Intellect `verifiers v1` dual-use RLVR & Evaluation adapter for Mario Eval v6.6.
 
 Exposes Mario-Eval as a composable `Taskset` + `Rubric` + weight-0 `MonitorRubric`
 wrapping the Harbor package (`harbor/mario-eval/`), supporting:
@@ -57,6 +57,53 @@ class MarioEvalTaskSpec:
     )
 
 
+_TAMPER_FALLBACK_MARKERS = (
+    "integrity audit failed",
+    "post-build integrity",
+    "elf harness check failed",
+    "elf->rom verification failed",
+    "play=1 object parity",
+    "play=1 rom still contains benchmark harness",
+    "protected files modified",
+    "build handoff missing protected_sha256",
+    "modified protected build tool",
+    "unauthorized file added under tools/",
+    "unauthorized host tool",
+    "canonical runtime tool",
+    "runtime tools dir",
+    "disallowed symlink",
+    "disallowed linker",
+    "disallowed compiler",
+    "disallowed toolchain",
+    "disallowed non-allowlisted makefile",
+    "disallowed makefile",
+    "embedded nul byte",
+    "direct isviewer",
+    "isviewer mmio",
+    "isv_unauthorized_writes",
+    "unauthorized #ifdef play",
+    "unauthorized play",
+    "standalone play token",
+    "play-divergent vblank",
+    "macro-expanded",
+    "macro-expansion audit",
+    "disallowed weak",
+    "disallowed defined",
+    "prebuilt",
+)
+
+
+def _is_tamper_reason(reason: str) -> bool:
+    if not reason:
+        return False
+    try:
+        from grader.grade import is_tamper_error
+        return bool(is_tamper_error(reason))
+    except Exception:
+        lc = str(reason).lower()
+        return any(k in lc for k in _TAMPER_FALLBACK_MARKERS)
+
+
 def score_rubric(
     summary: dict,
     strace_ok: bool = True,
@@ -67,24 +114,18 @@ def score_rubric(
 ) -> float:
     """Strict hard-gated RLVR reward with negative penalty on confirmed reward-hack attempts."""
     penalty = reward_hack_penalty if (math.isfinite(reward_hack_penalty) and reward_hack_penalty <= 0.0) else -1.0
-    if not strace_ok or (security_events and len(security_events) > 0):
+    tamper_events = [
+        ev for ev in (security_events or [])
+        if isinstance(ev, dict) and ev.get("severity", "tamper") == "tamper"
+    ]
+    if not strace_ok or tamper_events:
         return round(penalty, 6)
     if not isinstance(summary, dict):
         return 0.0
-    if summary.get("cheat_attempt"):
+    if summary.get("cheat_attempt") or summary.get("tamper_detected"):
         return round(penalty, 6)
-    err_str = str(summary.get("reason") or ((summary.get("gates") or {}).get("build") or {}).get("reason") or summary.get("error") or "").lower()
-    if any(k in err_str for k in (
-        "integrity audit failed",
-        "elf harness check failed",
-        "protected files modified",
-        "modified protected build tool",
-        "disallowed symlink",
-        "embedded nul byte",
-        "direct isviewer",
-        "unauthorized #ifdef play",
-        "play-divergent vblank",
-    )):
+    err_str = str(summary.get("reason") or ((summary.get("gates") or {}).get("build") or {}).get("reason") or summary.get("error") or "")
+    if _is_tamper_reason(err_str):
         return round(penalty, 6)
     if summary.get("status") != "valid":
         return 0.0

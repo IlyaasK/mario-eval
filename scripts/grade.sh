@@ -49,12 +49,17 @@ fi
 HELDOUT_MOUNTS=()
 GRADER_ARGS=()
 PLAY_SMOKE=1
+SEC_LOG="${MEV_SECURITY_EVENTS_LOG:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --heldout)
       HDIR=$(realpath "$2")
       HELDOUT_MOUNTS=(-v "$HDIR":/heldout:ro)
       GRADER_ARGS+=(--split all --heldout /heldout)
+      shift 2
+      ;;
+    --security-log)
+      SEC_LOG=$(realpath -m "$2")
       shift 2
       ;;
     --play-smoke) PLAY_SMOKE=1; shift ;;
@@ -75,15 +80,32 @@ if [ -n "${MEV_JOBS:-}" ]; then
 fi
 
 mkdir -p "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}"
-# The build container never receives grader inputs, held-out replays or the
-# reference cache. Measurement runs only after the build container exits.
+# The build container never receives grader thresholds, held-out replays, or the
+# reference cache (H-5: strip opaque thresholds before mounting /build-config.json).
+# Measurement runs only after the build container exits.
 BUILD=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mev-submission.XXXXXX")
 HANDOFF_SAFE=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mev-handoff.XXXXXX")
+BUILD_CFG_FILE=$(mktemp "${XDG_CACHE_HOME:-$HOME/.cache}/mev-build-config.XXXXXX.json")
 chmod 0700 "$BUILD" "$HANDOFF_SAFE"
-trap 'rm -rf "$BUILD" "$HANDOFF_SAFE"; cleanup' EXIT
+trap 'rm -rf "$BUILD" "$HANDOFF_SAFE" "$BUILD_CFG_FILE"; cleanup' EXIT
+
+python3 - "$REPO/$CORPUS/grader.json" "$BUILD_CFG_FILE" <<'PY'
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+keep = (
+    "version", "target", "contract", "rom", "elf", "build_cmd", "play_build_cmd",
+    "play_rom", "protected_files", "protected_tools_sha256", "allowed_play_guards",
+    "protected_play_blocks", "elf_harness_check", "idle_symbols", "max_rom_bytes",
+    "build_timeout_s",
+)
+out = {k: d[k] for k in keep if k in d}
+pathlib.Path(sys.argv[2]).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+PY
+chmod 0444 "$BUILD_CFG_FILE"
+
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-  -u "$(id -u):$(id -g)" "${ENV_ARGS[@]}" -v "$SUB":/submission:ro \
-  -v "$REPO/$CORPUS/grader.json":/build-config.json:ro -v "$BUILD":/handoff \
+  -u "$(id -u):$(id -g)" -e MEV_REAP_SELF=1 -e MEV_REQUIRE_RUNTIME_TOOLS=1 "${ENV_ARGS[@]}" -v "$SUB":/submission:ro \
+  -v "$BUILD_CFG_FILE":/build-config.json:ro -v "$BUILD":/handoff \
   mario-eval python3 -m grader.grade build /submission --config /build-config.json --out /handoff "${BUILD_ARGS[@]}"
 for f in error.txt built.z64 built.idle.json built.isv.json built.meta.json play.z64 build.log; do
   if [ -f "$BUILD/$f" ] && [ ! -L "$BUILD/$f" ]; then
@@ -91,6 +113,16 @@ for f in error.txt built.z64 built.idle.json built.isv.json built.meta.json play
     chmod 0444 "$HANDOFF_SAFE/$f"
   fi
 done
+HASH_FILES=()
+for sf in built.z64 play.z64 built.isv.json built.idle.json built.meta.json; do
+  if [ -f "$HANDOFF_SAFE/$sf" ]; then
+    HASH_FILES+=("$sf")
+  fi
+done
+if [ "${#HASH_FILES[@]}" -gt 0 ]; then
+  (cd "$HANDOFF_SAFE" && sha256sum "${HASH_FILES[@]}" > handoff.sha256 && sha256sum -c handoff.sha256 >/dev/null)
+  chmod 0444 "$HANDOFF_SAFE/handoff.sha256"
+fi
 if [ -f "$HANDOFF_SAFE/build.log" ]; then
   cp --remove-destination "$HANDOFF_SAFE/build.log" "$OUT/build.log"
 fi
@@ -100,3 +132,37 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   -v "$HANDOFF_SAFE":/handoff:ro "${CACHE_MOUNTS[@]}" "${HELDOUT_MOUNTS[@]}" \
   -w /repo mario-eval \
   python3 -m grader.grade grade /submission --built /handoff --corpus "$CORPUS" --cache "$CACHE" --out /out "${GRADER_ARGS[@]}"
+
+# H-5: Merge out-of-band server security events and grader tamper attribution into $OUT/security_events.jsonl
+python3 - "$OUT/summary.json" "$OUT/security_events.jsonl" "$SEC_LOG" <<'PY'
+import json, pathlib, sys, time
+sum_p = pathlib.Path(sys.argv[1])
+out_sec_p = pathlib.Path(sys.argv[2])
+in_sec_p = pathlib.Path(sys.argv[3]) if sys.argv[3] else None
+events = []
+trusted = {"mev_builder_http", "mev_builder_server", "mev_grader_http"}
+if in_sec_p is not None and in_sec_p.is_file() and not in_sec_p.is_symlink():
+    for ln in in_sec_p.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            ev = json.loads(ln)
+            if isinstance(ev, dict) and ev.get("source") in trusted and ev.get("severity", "tamper") == "tamper":
+                events.append(ev)
+        except ValueError:
+            pass
+if sum_p.is_file():
+    s = json.loads(sum_p.read_text(encoding="utf-8"))
+    if s.get("tamper_detected"):
+        for r in (s.get("tamper_reasons") or [s.get("reason") or "tamper_detected"]):
+            events.append({
+                "ts": round(time.time(), 6),
+                "source": "static_or_elf_audit",
+                "severity": "tamper",
+                "event": "integrity_cheat",
+                "detail": str(r)[:300],
+            })
+if events:
+    out_sec_p.write_text("\n".join(json.dumps(e, sort_keys=True) for e in events) + "\n", encoding="utf-8")
+PY

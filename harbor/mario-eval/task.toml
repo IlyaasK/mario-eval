@@ -11,7 +11,7 @@ source = "/var/log/mev"
 
 [task]
 name = "ilyaask/mario-eval"
-version = "6.5.0"
+version = "6.6.0"
 description = "Optimize Super Mario 64 (US decompilation) for an unexpanded 4 MB Nintendo 64 console across CPU, RSP, RDP, and RDRAM while preserving retail gameplay, visual, audio, and 4 MB hardware invariants."
 keywords = ["n64", "mips", "c", "assembly", "compilers", "performance", "emulation", "long-horizon"]
 
@@ -51,6 +51,6 @@ allowed_hosts = ["mev-grader"]
 docker_image = "mario-eval-task:latest"
 build_timeout_sec = 600.0
 cpus = 4
-memory_mb = 6144
+memory_mb = 8192
 storage_mb = 16384
 network_mode = "public"

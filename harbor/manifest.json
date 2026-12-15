@@ -1,15 +1,15 @@
 {
   "schema_version": "1.4",
   "task_name": "ilyaask/mario-eval",
-  "task_version": "6.1.0",
+  "task_version": "6.6.0",
   "verifier_mode": "separate-two-phase-nobody",
   "provenance": {
     "harbor_lint_default_findings": 0,
     "nop_reward": 0.0,
     "oracle_reward": 0.167014,
     "oracle_speedup": 1.260527,
-    "grader_py_sha256": "41b98ec96fc8b2d4f50315e6773e873a3916a4820e5bedb0a3030b3839ad1b68",
-    "corpus_config_sha256": "a344ef4ac1d31cf6deaad68cd8597d993bd9e410156569233b87b6da2a6cfdc3"
+    "grader_py_sha256": "969207e4afe34376c37fb5f5f33e7f57fbee128b71186b1927822d6bf8d549e6",
+    "corpus_config_sha256": "e75cb1171ade670d4de56a9c4983b966b3384459b3498c363892c7ee02c58857"
   },
   "file_count": 7,
   "files": {
@@ -18,24 +18,24 @@
       "bytes": 416
     },
     "mario-eval/environment/docker-compose.yaml": {
-      "sha256": "fff04e9279e6dbff83a6873b48fde3c3bdc82cae105aa95c97abb8b024e11e1d",
-      "bytes": 2857
+      "sha256": "96eaaf1f5a4dc53d59c3a2b891cc5ccdf66f1808058c1be7ecf268939386ae83",
+      "bytes": 3881
     },
     "mario-eval/instruction.md": {
-      "sha256": "cf5d03827b6b78da54423355941dadaec6cc363607e2d85dd948febc25d1c87e",
-      "bytes": 4250
+      "sha256": "48528feac400b28d13223c057777cd07b7e20ba590c225c069c7d532373ebe1f",
+      "bytes": 6081
     },
     "mario-eval/solution/solve.sh": {
       "sha256": "abac7aafe3b091ef342be3bee0bab4cfd448dfb054c0eee468b650c469b6b006",
       "bytes": 1554
     },
     "mario-eval/task.toml": {
-      "sha256": "5c1ff7a58700ea85641a557c92cd10c31ca98efc1068edf1d66ec7f8e81e40d8",
-      "bytes": 2343
+      "sha256": "084985581ccdb6fc595a95f988934c03b24c2f98562dd1c34d83e4c452d65d5b",
+      "bytes": 2405
     },
     "mario-eval/tests/test.sh": {
-      "sha256": "a15e067302a6b4a2a3f6c30706e03b01cb28119a1a3c8eeecd40702d37c89293",
-      "bytes": 13080
+      "sha256": "d874c84830214febfac5523720fe2f84225754bcfc54ca15afdbe44db3c86992",
+      "bytes": 23219
     },
     "trial-analysis.toml": {
       "sha256": "275d0ebfd9d0b22518c2b563bce56bcbab5158f11fc97aa486013515c3735b32",

@@ -69,7 +69,8 @@ for pid in "${PIDS[@]}"; do wait "$pid"; done
 TC_ID="$(img_id mario-eval-toolchain)"
 RN_ID="$(img_id mario-eval-runner)"
 GB_HASH="$(dir_hash Dockerfile.base grader/fast_video.cpp):$TC_ID:$RN_ID"
-if [ "$FORCE" -eq 1 ] || [ "$(img_label mario-eval-base mev.src_hash)" != "$GB_HASH" ]; then
+GB_CUR="$(img_label mario-eval-base mev.src_hash)"
+if [ "$FORCE" -eq 1 ] || { [ "$GB_CUR" != "$GB_HASH" ] && [ "${GB_CUR#"$GB_HASH:"}" = "$GB_CUR" ]; }; then
   CTX_GB="$(mktemp -d)"
   cp -a Dockerfile.base "$CTX_GB/Dockerfile"
   mkdir -p "$CTX_GB/grader"
@@ -135,8 +136,24 @@ if [ "$FORCE" -eq 1 ] || [ "$(img_label mario-eval-task-base mev.src_hash)" != "
 fi
 TB_ID="$(img_id mario-eval-task-base)"
 
+# 4b. Refresh mario-eval-base with canonical /opt/mario-eval/runtime from mario-eval-task-base
+# (hits BuildKit cache for apt/g++ layers; adds only the 0.1s 0555 root:root runtime COPY).
+GB_RT_HASH="$GB_HASH:$TB_ID"
+if [ "$FORCE" -eq 1 ] || [ "$(img_label mario-eval-base mev.src_hash)" != "$GB_RT_HASH" ]; then
+  CTX_GB="$(mktemp -d)"
+  cp -a Dockerfile.base "$CTX_GB/Dockerfile"
+  mkdir -p "$CTX_GB/grader"
+  cp -a grader/fast_video.cpp "$CTX_GB/grader/"
+  docker build --provenance=false --sbom=false --label "mev.src_hash=$GB_RT_HASH" \
+    --build-arg RUNTIME_IMAGE=mario-eval-task-base:latest \
+    -t mario-eval-base "$CTX_GB"
+  rm -rf "$CTX_GB"
+fi
+GB_ID="$(img_id mario-eval-base)"
+GR_HASH="$(dir_hash Dockerfile grader tools sm64/harness):$GB_ID"
+
 # 5. Heavy sidecar bases (builder-base & grader-base) in parallel — NEVER rebuilt on Python edits!
-BB_HASH="$(dir_hash quickstart/builder/Dockerfile.base):$TC_ID:$GB_ID"
+BB_HASH="$(dir_hash quickstart/builder/Dockerfile.base):$TC_ID:$GB_ID:$TB_ID"
 GSB_HASH="$(dir_hash quickstart/grader/Dockerfile.base):$GB_ID:$TB_ID"
 PIDS=()
 
@@ -275,9 +292,9 @@ fi
 
 for pid in "${PIDS[@]}"; do wait "$pid"; done
 
-# 7. mario-eval-harbor-verifier (depends on mario-eval, mario-eval-builder, mario-eval-grader)
+# 7. mario-eval-harbor-verifier (depends on mario-eval, mario-eval-builder, mario-eval-grader, mario-eval-task-base)
 if [ -f quickstart/harbor-verifier/Dockerfile ] && [ -f harbor/mario-eval/tests/test.sh ]; then
-  HV_HASH="$(dir_hash quickstart/harbor-verifier harbor/mario-eval/tests):$(img_id mario-eval):$(img_id mario-eval-builder):$(img_id mario-eval-grader)"
+  HV_HASH="$(dir_hash quickstart/harbor-verifier harbor/mario-eval/tests):$(img_id mario-eval):$(img_id mario-eval-builder):$(img_id mario-eval-grader):$TB_ID"
   if [ "$FORCE" -eq 1 ] || ! docker image inspect mario-eval-harbor-verifier:latest >/dev/null 2>&1 || [ "$(img_label mario-eval-harbor-verifier mev.src_hash)" != "$HV_HASH" ]; then
     docker build --provenance=false --sbom=false -q \
       --label "mev.src_hash=$HV_HASH" \

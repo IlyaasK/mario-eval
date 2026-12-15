@@ -1,7 +1,11 @@
-# Heavy base layer for mario-eval (toolchain + runtime libs + n64run + C++ _fast_video.so).
-# Rebuilt ONLY when toolchain, runner, or grader/fast_video.cpp changes.
+# Heavy base layer for mario-eval (toolchain + runtime libs + n64run + C++ _fast_video.so + runtime tools).
+# Rebuilt ONLY when toolchain, runner, grader/fast_video.cpp, or task-base runtime tools change.
 ARG RUNNER_IMAGE=mario-eval-runner:latest
+ARG RUNTIME_IMAGE=empty_runtime
 FROM ${RUNNER_IMAGE} AS runner
+FROM mario-eval-toolchain:latest AS empty_runtime
+RUN mkdir -p /opt/mario-eval && touch /opt/mario-eval/runtime.empty
+FROM ${RUNTIME_IMAGE} AS runtime_src
 
 FROM mario-eval-toolchain:latest
 ARG DEBIAN_FRONTEND=noninteractive
@@ -16,5 +20,14 @@ COPY grader/fast_video.cpp /opt/mario-eval/grader/fast_video.cpp
 RUN g++ -O3 -std=c++20 -shared -fPIC -pthread \
       /opt/mario-eval/grader/fast_video.cpp \
       -o /opt/mario-eval/grader/_fast_video.so -lz
+COPY --from=runtime_src --chown=root:root /opt/mario-eval/runtime* /opt/mario-eval/.runtime-staging/
+RUN if [ -f /opt/mario-eval/.runtime-staging/runtime.empty ]; then \
+      rm -rf /opt/mario-eval/.runtime-staging /opt/mario-eval/runtime; \
+    else \
+      if [ -e /opt/mario-eval/runtime ]; then chmod -R u+w /opt/mario-eval/runtime; rm -rf /opt/mario-eval/runtime; fi \
+      && mv /opt/mario-eval/.runtime-staging /opt/mario-eval/runtime \
+      && chmod -R a-w,a+rX /opt/mario-eval/runtime \
+      && find /opt/mario-eval/runtime -type d -exec chmod 0555 {} +; \
+    fi
 ENV PYTHONPATH=/opt/mario-eval
 WORKDIR /work

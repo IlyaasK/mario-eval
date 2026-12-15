@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified `env-audit` CLI for Mario Eval v6.0 (Prime Intellect / Harbor / Abundant Labs).
+"""Unified `env-audit` CLI for Mario Eval v6.6 (Prime Intellect / Harbor / Abundant Labs).
 
 Verifies environment hygiene, security boundaries, METR opacity, secret-leakage
 prevention, NOP=0.0 floor, and oracle>0.0 solvability.
@@ -133,7 +133,7 @@ def run_audit(live: bool = False) -> dict[str, Any]:
     passed = all(c["pass"] for c in checks)
     return {
         "benchmark": "mario-eval",
-        "version": "6.0",
+        "version": "6.6",
         "live_checked": live,
         "pass": passed,
         "passed_count": sum(1 for c in checks if c["pass"]),
@@ -143,7 +143,7 @@ def run_audit(live: bool = False) -> dict[str, Any]:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="env-audit CLI for Mario Eval v6.0")
+    ap = argparse.ArgumentParser(description="env-audit CLI for Mario Eval v6.6")
     ap.add_argument("--live", action="store_true", help="Also run live Docker sandbox isolation probe")
     ap.add_argument("--json", action="store_true", help="Emit JSON report to stdout")
     ap.add_argument("--out", type=pathlib.Path, default=None)

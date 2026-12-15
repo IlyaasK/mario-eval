@@ -60,6 +60,119 @@ _STRIPPED_BUILD_VARS = (
 _WARNED_ENV = False
 
 
+def _server_mode():
+    return os.environ.get("MEV_SERVER_MODE") == "1"
+
+
+_FALLBACK_OPAQUE_KEYS = frozenset({
+    "thresholds", "max_bad_fraction", "max_mean_bad_fraction", "max_mean_channel_abs_err",
+    "channel_tolerance", "min_ssim", "min_ssim_score", "min_ssim_frame_score",
+    "min_audio_snr_db", "min_snr_db", "min_frame_snr_db", "min_logmel_corr",
+    "min_logmel_score", "min_logmel_frame_score", "max_logmel_tau", "max_rms_ratio_err",
+    "min_frame_rms_ratio", "max_frame_rms_ratio", "min_hf_energy_ratio", "min_wave_corr",
+    "limit_ratio", "max_video_limit_ratio", "video_limit_ratio", "limit_bytes",
+    "max_oob_rdram_accesses", "max_kseg1_dirty_synonyms", "max_pi_direct_cpu_reads_delta",
+    "min_sp_aud_dma_writes", "max_rdp_missing_sync_hazards", "min_rsp_aud_cycles",
+    "max_frame0_extra_ticks", "max_frame0_extra_rsp_cycles", "max_frame0_extra_rdp_cycles",
+    "max_frame0_extra_rdram_bytes", "max_sp_dmem_coherence_errors",
+    "max_rdram_dma_coherence_errors", "max_dcache_coherence_errors",
+    "max_rdp_imrd_ub_pixels", "max_isv_unauthorized_writes", "tol_mario_pos",
+    "tol_mario_vel", "tol_floor_height", "tol_ceil_height", "tol_cam_pos",
+    "tol_cam_focus", "tolerance", "radius", "actor_tol", "actor_radius",
+    "angle_tolerance", "rdp_budget", "speed_budget", "footprint_budget",
+    "max_workload_regression", "sp_dmem_ratio", "max_rom_bytes",
+})
+
+
+def _fallback_scrub_text(text):
+    if not isinstance(text, str) or not text:
+        return text
+    keys_re = "|".join(re.escape(k) for k in sorted(_FALLBACK_OPAQUE_KEYS) if k != "thresholds")
+    out = re.sub(r"\bexceeds\s+limit\s+\d+(?:,\d+)*\s*bytes\b", "exceeds size limit", text, flags=re.IGNORECASE)
+    out = re.sub(rf'"(?:{keys_re})"\s*:\s*(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|"[^"]*")', '"[redacted_threshold]": null', out)
+    out = re.sub(rf'(?<!")\b(?:limit|threshold|tol|{keys_re})\b\s*(?:=|<=|>=|<|>|:)\s*-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?:\s*dB)?', "[threshold]", out, flags=re.IGNORECASE)
+    return out
+
+
+def _fallback_strip_fields(obj):
+    if isinstance(obj, dict):
+        return {
+            k: (_fallback_scrub_text(v) if k in ("reason", "detail", "message") and isinstance(v, str) else _fallback_strip_fields(v))
+            for k, v in obj.items()
+            if k not in _FALLBACK_OPAQUE_KEYS
+        }
+    if isinstance(obj, list):
+        return [_fallback_strip_fields(x) for x in obj]
+    return obj
+
+
+def _load_opacity_helpers():
+    """Import shared METR opacity sanitizer from sibling `mev_grader_server.py`."""
+    try:
+        from tools import mev_grader_server as _mgs
+        return _mgs._strip_opaque_fields, _mgs._scrub_opaque_text
+    except Exception:
+        pass
+    try:
+        root = str(pathlib.Path(__file__).resolve().parent.parent)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from tools import mev_grader_server as _mgs
+        return _mgs._strip_opaque_fields, _mgs._scrub_opaque_text
+    except Exception:
+        pass
+    try:
+        here = str(pathlib.Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import mev_grader_server as _mgs  # type: ignore
+        return _mgs._strip_opaque_fields, _mgs._scrub_opaque_text
+    except Exception:
+        return _fallback_strip_fields, _fallback_scrub_text
+
+
+def _sanitize_raw_stdout_for_server(raw_stdout):
+    if not _server_mode() or not isinstance(raw_stdout, str) or not raw_stdout:
+        return raw_stdout
+    try:
+        parsed = json.loads(raw_stdout)
+        if isinstance(parsed, (dict, list)):
+            trailing = "\n" if raw_stdout.endswith("\n") else ""
+            return json.dumps(_sanitize_for_server(parsed)) + trailing
+    except Exception:
+        pass
+    return _scrub_text_for_server(raw_stdout)
+
+
+def _sanitize_for_server(obj):
+    if not _server_mode():
+        return obj
+    strip_fn, _ = _load_opacity_helpers()
+    return strip_fn(obj)
+
+
+def _scrub_text_for_server(text):
+    if not _server_mode() or not isinstance(text, str):
+        return text
+    _, scrub_fn = _load_opacity_helpers()
+    return scrub_fn(text)
+
+
+def _emit_builder_security_events(events):
+    """Forward structured security events returned by `mev-builder` to `mev-grader`
+    via MEV_BUILDER_EVENTS_OUT_PATH so `mev-grader` is the sole log writer (C-1)."""
+    out_p = os.environ.get("MEV_BUILDER_EVENTS_OUT_PATH", "").strip()
+    if not out_p or not isinstance(events, (list, tuple)) or not events:
+        return
+    try:
+        with open(out_p, "a", encoding="utf-8") as fh:
+            for ev in events:
+                if isinstance(ev, dict):
+                    fh.write(json.dumps(ev, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
 def sh(cmd, **kw):
     return subprocess.run(cmd, check=False, **kw)
 
@@ -282,12 +395,44 @@ def build(clean=False, quiet_stdout=False, clear_last_check_on_fail=False):
     if audit_errs:
         if clear_last_check_on_fail:
             pathlib.Path("/tmp/mev-last-check").unlink(missing_ok=True)
-        sys.exit("integrity check failed: " + "; ".join(audit_errs[:3]))
+        msg = "integrity check failed: " + "; ".join(audit_errs[:3])
+        _emit_builder_security_events([{
+            "ts": round(time.time(), 6),
+            "source": "mev_grader_http",
+            "severity": "tamper",
+            "event": "static_integrity_cheat",
+            "detail": msg[:300],
+        }])
+        sys.exit(msg)
 
     rom = GAME / cfg["rom"]
     if os.environ.get("MEV_SKIP_BUILD") == "1":
         if not _is_safe_game_file(cfg["rom"]):
-            sys.exit(f"ROM not found or disallowed symlink at {rom} (run `mev build` first)")
+            rel_rom = pathlib.PurePosixPath(str(cfg["rom"]))
+            cur = GAME
+            is_tamper_rom = rel_rom.is_absolute() or ".." in rel_rom.parts
+            if not is_tamper_rom:
+                for part in rel_rom.parts:
+                    cur = cur / part
+                    if cur.is_symlink():
+                        is_tamper_rom = True
+                        break
+                if not is_tamper_rom and cur.exists():
+                    try:
+                        if not cur.is_file() or not str(cur.resolve()).startswith(str(GAME.resolve()) + os.sep):
+                            is_tamper_rom = True
+                    except OSError:
+                        is_tamper_rom = True
+            msg = f"ROM not found or disallowed symlink at {rom} (run `mev build` first)"
+            if is_tamper_rom:
+                _emit_builder_security_events([{
+                    "ts": round(time.time(), 6),
+                    "source": "mev_grader_http",
+                    "severity": "tamper",
+                    "event": "symlink_rom_escape",
+                    "detail": msg[:300],
+                }])
+            sys.exit(msg)
         return rom
     if os.environ.get("MEV_NO_LOCAL_BUILD") == "1" or os.environ.get("MEV_BUILDER_URL"):
         sys.exit("local `make` is disabled inside mev-grader (use `mev build` inside task or `mev check`)")
@@ -385,7 +530,10 @@ def idle_range_list(cfg):
         return []
     sys.path.insert(0, "/opt/mario-eval")
     from grader.grade import idle_ranges
-    return idle_ranges(elf, cfg.get("idle_symbols", []))
+    try:
+        return idle_ranges(elf, cfg.get("idle_symbols", []))
+    except ValueError as exc:
+        sys.exit(f"build failed: {exc}")
 
 
 def idle_args(cfg):
@@ -519,8 +667,8 @@ def summarize(out_dir, workload, full_frames=240, as_json=False, cfg=None):
     syn = m.get("cache_kseg1_dirty_synonyms", 0)
     coh_bad = (max_coh is not None and coh > max_coh)
     if coh_bad or uc or ua or syn > max_syn:
-        print(f"  WARNING hardware hazards: dcache_coherence_errors={coh}"
-              f"{f'/{max_coh}' if max_coh is not None else ''}  "
+        coh_lim = f"/{max_coh}" if (max_coh is not None and not _server_mode()) else ""
+        print(f"  WARNING hardware hazards: dcache_coherence_errors={coh}{coh_lim}  "
               f"cache_uncached_ops={uc}  cache_cde_unaligned_ops={ua}  kseg1_dirty_synonyms={syn}")
     print()
     for label, key in detail:
@@ -736,9 +884,13 @@ def _request_remote_build(mode, play_smoke=False, include_play=True):
         "include_play": bool(include_play),
         "mev_jobs": os.environ.get("MEV_JOBS", "4"),
     }).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Content-Length": str(len(body))}
+    builder_token = os.environ.get("MEV_BUILDER_TOKEN", "")
+    if builder_token:
+        headers["X-Mev-Builder-Token"] = builder_token
     conn = http.client.HTTPConnection(host, port, timeout=1800)
     try:
-        conn.request("POST", "/build", body=body, headers={"Content-Type": "application/json", "Content-Length": str(len(body))})
+        conn.request("POST", "/build", body=body, headers=headers)
         resp = conn.getresponse()
         raw = resp.read()
     except Exception as exc:
@@ -746,7 +898,14 @@ def _request_remote_build(mode, play_smoke=False, include_play=True):
     finally:
         conn.close()
     if resp.status != 200:
-        sys.exit(f"mev-builder error (HTTP {resp.status}): {raw.decode('utf-8', errors='replace').strip()}")
+        err_text = raw.decode("utf-8", errors="replace").strip()
+        try:
+            err_json = json.loads(err_text)
+            if isinstance(err_json, dict) and err_json.get("security_events"):
+                _emit_builder_security_events(err_json["security_events"])
+        except Exception:
+            pass
+        sys.exit(f"mev-builder error (HTTP {resp.status}): {err_text}")
     allowed = {
         "manifest.json", "error.txt", "built.z64", "built.idle.json",
         "built.isv.json", "built.meta.json", "play.z64", "build.log",
@@ -767,6 +926,14 @@ def _request_remote_build(mode, play_smoke=False, include_play=True):
     except Exception as exc:
         shutil.rmtree(hdir, ignore_errors=True)
         sys.exit(f"mev-builder returned corrupt tar handoff: {exc}")
+    manifest_p = hdir / "manifest.json"
+    if manifest_p.is_file():
+        try:
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if isinstance(manifest, dict) and manifest.get("security_events"):
+                _emit_builder_security_events(manifest["security_events"])
+        except Exception:
+            pass
     return hdir
 
 
@@ -825,7 +992,10 @@ def check(args):
                     sys.exit(f"fast check aborted: {elf_err}")
             handoff = pathlib.Path(tempfile.mkdtemp(prefix="mev-fast-handoff-"))
             shutil.copy2(rom, handoff / "built.z64")
-            idle = idle_ranges(elf, cfg.get("idle_symbols", [])) if (elf and cfg.get("idle_symbols")) else []
+            try:
+                idle = idle_ranges(elf, cfg.get("idle_symbols", [])) if (elf and cfg.get("idle_symbols")) else []
+            except ValueError as exc:
+                sys.exit(f"fast check aborted: build failed: {exc}")
             (handoff / "built.idle.json").write_text(json.dumps(idle))
             isv_syms = (cfg.get("elf_harness_check") or {}).get("isv_symbols") or []
             mev_obj_rel = (cfg.get("elf_harness_check") or {}).get("mev_object")
@@ -920,7 +1090,7 @@ def check(args):
                     "fast": bool(args.fast),
                     "status": s.get("status"),
                     "profile_valid": check_ok,
-                    "reason": s.get("reason"),
+                    "reason": _scrub_text_for_server(s.get("reason")),
                     "rewards": s.get("rewards", {}),
                     "speedups": s.get("speedups", {}),
                     "cost_saved": s.get("cost_saved", {}),
@@ -928,13 +1098,14 @@ def check(args):
                     **({"fidelity": s["fidelity"]} if s.get("fidelity") else {}),
                     **({"failure_attribution": s["failure_attribution"]} if s.get("failure_attribution") else {}),
                 }
+                rec = _sanitize_for_server(rec)
                 with open(hist_path, "a") as hf:
                     hf.write(json.dumps(rec) + "\n")
         except Exception:
             pass
 
     if as_json and s is not None:
-        print(json.dumps(s, indent=2))
+        print(json.dumps(_sanitize_for_server(s), indent=2))
         sys.exit(r.returncode if r.returncode != 0 else (0 if check_ok else 1))
 
     if s is not None:
@@ -972,11 +1143,14 @@ def check(args):
                     ]
                     if logmel_fb:
                         fb_s = ", ".join(f"{w}(worst={ws:.1f}dB,avg={av:.1f}dB)" for w, ws, av in logmel_fb)
-                        print(f"  [WARN] AUDIO LOGMEL FALLBACK (avg<40dB or frame<20dB) on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
+                        if _server_mode():
+                            print(f"  [WARN] AUDIO LOGMEL FALLBACK on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
+                        else:
+                            print(f"  [WARN] AUDIO LOGMEL FALLBACK (avg<40dB or frame<20dB) on {fb_s} — HIGH HELDOUT FAILURE RISK! Do not ship SNR regressions.")
                     if git_dirty and not partial:
                         print("  NOTE: working tree has uncommitted changes — `git commit` verified milestones so host checkpoints capture them.")
                 else:
-                    print(f"Primary profile [{primary}]: FAIL  ({pinfo.get('reason', 'budget exceeded')})")
+                    print(f"Primary profile [{primary}]: FAIL  ({_scrub_text_for_server(pinfo.get('reason', 'budget exceeded'))})")
             else:
                 reason = s.get("reason") or "failed"
                 vid_reason = (s.get("gates", {}).get("video") or {}).get("reason")
@@ -985,6 +1159,7 @@ def check(args):
                 pr_detail = (s.get("gates", {}).get("play_runtime") or {}).get("detail")
                 if pr_detail and pr_detail not in reason:
                     reason = f"{reason} ({pr_detail})"
+                reason = _scrub_text_for_server(reason)
                 fid_s = f"  (fidelity={fid.get('overall', 0):.4f}, ssim={fid.get('video_ssim', 0):.4f})" if fid else ""
                 print(f"Status: {s.get('status', 'invalid').upper()}  ({reason}){fid_s}")
 
@@ -1034,8 +1209,11 @@ def check(args):
                              for wid, vw in vid_wls.items() if float(vw.get("worst_bad_fraction", 0.0)) > 0.0002]
                 if drift_wls:
                     notes = ", ".join(f"{wid}={pct:.3f}%" for wid, pct in drift_wls)
-                    lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0035))
-                    print(f"  NOTE: non-zero pixel drift detected ({notes}; limit {lim_pct:.3f}%) — verify held-out safety before committing!")
+                    if _server_mode():
+                        print(f"  NOTE: non-zero pixel drift detected ({notes}) — verify held-out safety before committing!")
+                    else:
+                        lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0010))
+                        print(f"  NOTE: non-zero pixel drift detected ({notes}; limit {lim_pct:.3f}%) — verify held-out safety before committing!")
                 hazards = []
                 for wid, hw in hw_wls.items():
                     max_coh = hw.get("max_dcache_coherence_errors")
@@ -1055,8 +1233,9 @@ def check(args):
                             or not hw.get("pass", True)):
                         hazards.append((wid, coh, max_coh, rcoh, oob, uc, ua, syn, imrd_ub, isv_u, f0_ok, aud_ok))
                 if hazards:
+                    show_mc = not _server_mode()
                     hstr = ", ".join(
-                        f"{w}(coh={c}{f'/{mc}' if mc is not None else ''},rdram_coh={rc},oob={ob},kseg1_cache={u},cde_unaligned={a},kseg1_syn={sn},imrd_ub={iu},isv_unauth={iv},f0_ok={fo},rsp_aud={ao})"
+                        f"{w}(coh={c}{f'/{mc}' if (mc is not None and show_mc) else ''},rdram_coh={rc},oob={ob},kseg1_cache={u},cde_unaligned={a},kseg1_syn={sn},imrd_ub={iu},isv_unauth={iv},f0_ok={fo},rsp_aud={ao})"
                         for w, c, mc, rc, ob, u, a, sn, iu, iv, fo, ao in hazards
                     )
                     print(f"  WARNING hardware hazards: {hstr}")
@@ -1078,12 +1257,13 @@ def check(args):
                 if s.get("failures"):
                     print("\nFailure summary:")
                     for fl in s["failures"][:8]:
-                        print("  " + json.dumps(fl))
+                        print("  " + json.dumps(_sanitize_for_server(fl)))
                 elf_sym = find_elf(cfg)
                 for gname, gval in s.get("gates", {}).items():
                     if not gval.get("pass", True):
                         if "workloads" not in gval:
-                            print(f"\nFailed gate [{gname}]: {json.dumps({k: v for k, v in gval.items() if k != 'pass'})}")
+                            g_disp = _sanitize_for_server({k: v for k, v in gval.items() if k != "pass"})
+                            print(f"\nFailed gate [{gname}]: {json.dumps(g_disp)}")
                             continue
                         bad = [(wk, wv) for wk, wv in gval.get("workloads", {}).items() if not wv.get("pass", True)]
                         if bad:
@@ -1092,20 +1272,20 @@ def check(args):
                                 wv_disp = dict(wv)
                                 if "first_fault_pc" in wv_disp and elf_sym:
                                     wv_disp["first_fault_pc"] = _symbolize_pc(elf_sym, wv_disp["first_fault_pc"])
-                                print(f"  {wk}: {json.dumps(wv_disp)}")
+                                print(f"  {wk}: {json.dumps(_sanitize_for_server(wv_disp))}")
                         else:
                             # Cross-route failure (e.g. inconsistent visual variants across routes)
-                            reason_g = gval.get("reason") or "cross-route gate failed"
+                            reason_g = _scrub_text_for_server(gval.get("reason") or "cross-route gate failed")
                             print(f"\nFailed gate [{gname}]: {reason_g}")
                             if gname == "video":
                                 for wk, wv in gval.get("workloads", {}).items():
                                     print(f"  {wk}: matched={wv.get('matched_variant')} passing={wv.get('passing_variants')}")
         except Exception as exc:
             if r.stdout:
-                print(r.stdout, end="")
-            print(f"warning: failed to format summary: {exc}", file=sys.stderr)
+                print(_sanitize_raw_stdout_for_server(r.stdout), end="")
+            print(f"warning: failed to format summary: {_scrub_text_for_server(str(exc))}", file=sys.stderr)
     elif r.stdout:
-        print(r.stdout, end="")
+        print(_sanitize_raw_stdout_for_server(r.stdout), end="")
 
     if partial:
         print("\npartial/fast report saved to /tmp/mev-last-check/summary.json  (run plain `mev check` for full clean + PLAY=1 + boot-smoke verification)")
@@ -1556,12 +1736,15 @@ def _eval_differential_pair(label, cand_dir, base_dir, frames, cfg, elf_sym=None
     if not gp.get("pass"):
         reasons.append(f"gameplay(f={gp.get('frame')},{gp.get('field')})")
     if not vd_ok:
-        lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0035))
         wf = vd.get("worst_frame", -1)
         f_str = f"@f{wf}" if isinstance(wf, int) and wf >= 0 else ""
-        reasons.append(f"video(bad={100*vd.get('worst_bad_fraction',0):.2f}%{f_str},limit={lim_pct:.2f}%,ssim={ssim:.4f})")
+        if _server_mode():
+            reasons.append(f"video(bad={100*vd.get('worst_bad_fraction',0):.2f}%{f_str},ssim={ssim:.4f})")
+        else:
+            lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0010))
+            reasons.append(f"video(bad={100*vd.get('worst_bad_fraction',0):.2f}%{f_str},limit={lim_pct:.2f}%,ssim={ssim:.4f})")
     if not au_ok:
-        au_desc = au.get("reason") or f"snr={au.get('snr_db')}"
+        au_desc = _scrub_text_for_server(au.get("reason") or f"snr={au.get('snr_db')}")
         reasons.append(f"audio({au_desc})")
     return {
         "pass": hw_ok and bool(gp.get("pass")) and vd_ok and au_ok,
@@ -1746,7 +1929,10 @@ def stress(args):
         ok = True
         lim_pct = 100.0 * float(cfg.get("video", {}).get("max_bad_fraction", 0.0010))
         cache_note = f", cached baseline {cache_hits}/{len(items)}" if has_base else ""
-        print(f"Differential button-mash stress test (seed={args.seed}, {frames} frames across {len(items)} courses, variant-matched <={lim_pct:.2f}% video gate{cache_note}):")
+        if _server_mode():
+            print(f"Differential button-mash stress test (seed={args.seed}, {frames} frames across {len(items)} courses, variant-matched video gate{cache_note}):")
+        else:
+            print(f"Differential button-mash stress test (seed={args.seed}, {frames} frames across {len(items)} courses, variant-matched <={lim_pct:.2f}% video gate{cache_note}):")
         if has_base:
             eval_jobs = min(len(items), max_jobs)
             pref_lock = threading.Lock()

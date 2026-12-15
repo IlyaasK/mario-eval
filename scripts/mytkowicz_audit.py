@@ -38,7 +38,7 @@ def run_perturbation(src_dir: pathlib.Path, pad_bytes: int, heldout: str | None,
                 nops = max(1, pad_bytes // 4)
                 gadget = (
                     f"\n/* mario-eval mytkowicz layout probe (+{pad_bytes}B) */\n"
-                    f"__attribute__((used)) static void mev_mytkowicz_pad_{pad_bytes}(void) {{\n"
+                    f"__attribute__((used)) static void layout_probe_pad_{pad_bytes}(void) {{\n"
                     f"    __asm__ volatile(\".rept {nops}\\nnop\\n.endr\");\n"
                     f"}}\n"
                 )

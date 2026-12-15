@@ -1,7 +1,9 @@
-# Heavy cached base for `mario-eval-builder` (toolchain + python3 + _fast_video.so).
-# Rebuilt ONLY when toolchain or grader/fast_video.cpp changes.
+# Heavy cached base for `mario-eval-builder` (toolchain + python3 + _fast_video.so + runtime tools).
+# Rebuilt ONLY when toolchain, grader/fast_video.cpp, or task-base runtime tools change.
 ARG GRADER_BASE=mario-eval-base:latest
+ARG TASK_BASE=mario-eval-task-base:latest
 FROM ${GRADER_BASE} AS cpp_bits
+FROM ${TASK_BASE} AS runtime_src
 
 FROM mario-eval-toolchain:latest
 ARG DEBIAN_FRONTEND=noninteractive
@@ -10,12 +12,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && (id -u ubuntu >/dev/null 2>&1 && usermod -l agent -d /home/agent -m ubuntu && groupmod -n agent ubuntu \
         || id -u agent >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash agent) \
-    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/harness /var/log/mev \
-    && chown 1000:1000 /var/log/mev && chmod 0770 /var/log/mev
+    && mkdir -p /task /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/harness
 COPY --from=cpp_bits --chown=root:root /opt/mario-eval/grader/_fast_video.so /opt/mario-eval/grader/_fast_video.so
+COPY --from=runtime_src --chown=root:root /opt/mario-eval/runtime /opt/mario-eval/runtime
+RUN chmod -R a-w,a+rX /opt/mario-eval/runtime \
+    && find /opt/mario-eval/runtime -type d -exec chmod 0555 {} +
 USER 1000:1000
 ENV HOME=/tmp
 ENV PYTHONPATH=/opt/mario-eval
+ENV MEV_REQUIRE_RUNTIME_TOOLS=1
+ENV MEV_REAP_SELF=1
 WORKDIR /opt/mario-eval
 EXPOSE 8791
 CMD ["python3", "-u", "/opt/mario-eval/tools/mev_builder_server.py"]
