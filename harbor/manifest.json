@@ -8,7 +8,7 @@
     "nop_reward": 0.0,
     "oracle_reward": 0.167014,
     "oracle_speedup": 1.260527,
-    "grader_py_sha256": "fc139a407edc643ea6d0f74939aa9823205e5d38362e40cf05a0790ce9a63961",
+    "grader_py_sha256": "c66c604b5243aefa6d213a32b3f64ace43fc32a425cbf3d1643e1ba0cd9a20e8",
     "corpus_config_sha256": "e75cb1171ade670d4de56a9c4983b966b3384459b3498c363892c7ee02c58857"
   },
   "file_count": 7,

@@ -10233,7 +10233,7 @@ def grade(args):
     shutil.rmtree(lazy_out_dir, ignore_errors=True)
 
     summary["gates"]["execution"] = {
-        "pass": len(execution) == len(items) and all(v["pass"] for v in execution.values()),
+        "pass": bool(items) and len(execution) == len(items) and all(v["pass"] for v in execution.values()),
         "workloads": execution,
     }
     for name, table in (("gameplay", gameplay), ("video", video),
