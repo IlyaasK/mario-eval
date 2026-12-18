@@ -26,8 +26,13 @@ services:
     pids_limit: 512
     cpus: "${MEV_TASK_CPUS:-4.0}"
     mem_limit: "${MEV_TASK_MEM_LIMIT:-8g}"
+    # Mount /run (not /tmp) as tmpfs: Docker `cp` reads/writes the container rootfs
+    # underneath any tmpfs mount, which breaks Harbor 0.28+ `upload_file` and
+    # separate-verifier `[[artifacts]]` transfer (`/tmp/.hb-transfer-*.tar.gz`).
+    # `cap_drop: [ALL]` + `no-new-privileges:true` + UID 1000 already enforce
+    # nosuid/nodev semantics on `/tmp`.
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=2g
+      - /run:rw,nosuid,nodev,size=64m
     security_opt:
       - no-new-privileges:true
     environment:

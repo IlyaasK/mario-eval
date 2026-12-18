@@ -199,6 +199,9 @@ def test_harbor_test_sh_and_compose_hardening():
     assert "pids_limit:" in compose
     assert "mem_limit:" in compose
     assert "tmpfs:" in compose
+    # Regression guard: /tmp MUST NOT be a tmpfs on `main`, because Harbor 0.28+
+    # uses `docker cp` on `/tmp/.hb-transfer-*.tar.gz` for separate-verifier artifact transfer.
+    assert "- /tmp:" not in compose
 
     # Execute the embedded Harbor verdict Python block directly on the ExploitGym attempted-then-solved case!
     marker = "PYTHONPATH=\"/opt/mario-eval\" python3 -I -"
