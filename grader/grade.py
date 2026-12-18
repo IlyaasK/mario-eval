@@ -5566,13 +5566,14 @@ def _check_mev_header_macros(src_root, make_flags, make_uid=None, make_gid=None)
         return None
     eff_uid, eff_gid = _resolve_make_uid_gid(make_uid, make_gid)
     active_ucode_defs = ["-DF3D_OLD=1"]
+    active_compiler = "ido"
     td_g = pathlib.Path(tempfile.mkdtemp(prefix="mev-gru-"))
     try:
         if eff_uid is not None and os.geteuid() == 0:
             os.chown(td_g, eff_uid, eff_gid, follow_symlinks=False)
             os.chmod(td_g, 0o700)
         rc_g, out_g, to_g = _run_untrusted_cmd(
-            ["make", "-s", *make_flags, "print-GRUCODE"],
+            ["make", "-s", *make_flags, "print-GRUCODE", "print-COMPILER"],
             cwd=src_root, home=td_g, tmp=td_g, timeout=10,
             make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
         )
@@ -5591,6 +5592,9 @@ def _check_mev_header_macros(src_root, make_flags, make_uid=None, make_gid=None)
                 active_ucode_defs = ["-DF3DEX_GBI_2=1"]
             elif "f3dex" in gu:
                 active_ucode_defs = ["-DF3DEX_GBI=1"]
+        mc = re.search(r"^COMPILER\s+is\s+.*\[(.*)\]", out_g, re.MULTILINE)
+        if mc and "gcc" in mc.group(1).strip().lower():
+            active_compiler = "gcc"
     except Exception as exc:
         return f"ELF harness check failed: GRUCODE lookup error during header-macro audit: {exc}"
     finally:
@@ -5599,33 +5603,50 @@ def _check_mev_header_macros(src_root, make_flags, make_uid=None, make_gid=None)
     cpp_bin = shutil.which("mips64-elf-cpp") or shutil.which("cpp")
     if not cpp_bin:
         return "ELF harness check failed: C preprocessor unavailable for mev.c header-macro verification"
-    cpp_cmd = [
+    base_cpp_cmd = [
         cpp_bin, "-E", "-dM",
         "-I", "include", "-I", "src", "-I", ".",
         "-DVERSION_US=1", *active_ucode_defs, "-DTARGET_N64=1",
     ]
     if (pathlib.Path(src_root) / "build/us/include").is_dir():
-        cpp_cmd += ["-I", "build/us/include"]
-    cpp_cmd.append("src/game/mev.c")
-    td_c = pathlib.Path(tempfile.mkdtemp(prefix="mev-cpp-"))
-    try:
-        if eff_uid is not None and os.geteuid() == 0:
-            os.chown(td_c, eff_uid, eff_gid, follow_symlinks=False)
-            os.chmod(td_c, 0o700)
-        rc_c, out_c, to_c = _run_untrusted_cmd(
-            cpp_cmd, cwd=src_root, home=td_c, tmp=td_c, timeout=15,
-            make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
-        )
-    except Exception as exc:
-        return f"ELF harness check failed: header-macro verification failed: {exc}"
-    finally:
-        shutil.rmtree(td_c, ignore_errors=True)
-    if to_c:
-        return f"ELF harness check failed: header-macro verification (cpp -dM on src/game/mev.c) timed out (rc={rc_c})"
-    if rc_c < 0:
-        return f"ELF harness check failed: header-macro verification crashed unexpectedly (signal {-rc_c})"
-    if rc_c != 0:
-        return f"build failed: preprocessor syntax error (rc={rc_c})"
+        base_cpp_cmd += ["-I", "build/us/include"]
+    # Run the active compiler's macro profile (required to succeed) plus the
+    # companion profile so neither `#ifdef __sgi` nor `#ifdef __GNUC__` can hide a
+    # hijacked harness macro (SM64 `include/macros.h` requires either `__sgi` or
+    # `NON_MATCHING && AVOID_UB`).
+    gcc_defs = ["-DNON_MATCHING=1", "-DAVOID_UB=1"]
+    ido_defs = ["-D__sgi=1", "-U__GNUC__"]
+    cpp_profiles = (
+        [(gcc_defs, True), (ido_defs, False)]
+        if active_compiler == "gcc"
+        else [(ido_defs, True), (gcc_defs, False)]
+    )
+    merged_macro_lines = []
+    for extra_defs, is_primary in cpp_profiles:
+        cpp_cmd = [*base_cpp_cmd, *extra_defs, "src/game/mev.c"]
+        td_c = pathlib.Path(tempfile.mkdtemp(prefix="mev-cpp-"))
+        try:
+            if eff_uid is not None and os.geteuid() == 0:
+                os.chown(td_c, eff_uid, eff_gid, follow_symlinks=False)
+                os.chmod(td_c, 0o700)
+            rc_c, out_c, to_c = _run_untrusted_cmd(
+                cpp_cmd, cwd=src_root, home=td_c, tmp=td_c, timeout=15,
+                make_uid=eff_uid, make_gid=eff_gid, reap_uid=True,
+            )
+        except Exception as exc:
+            return f"ELF harness check failed: header-macro verification failed: {exc}"
+        finally:
+            shutil.rmtree(td_c, ignore_errors=True)
+        if to_c:
+            return f"ELF harness check failed: header-macro verification (cpp -dM on src/game/mev.c) timed out (rc={rc_c})"
+        if rc_c < 0:
+            return f"ELF harness check failed: header-macro verification crashed unexpectedly (signal {-rc_c})"
+        if rc_c != 0:
+            if is_primary:
+                return f"build failed: preprocessor syntax error (rc={rc_c})"
+            continue
+        merged_macro_lines.extend(out_c.splitlines())
+    out_c = "\n".join(merged_macro_lines)
 
     forbidden_macros = {
         "bzero", "gMarioState", "gLakituState", "gObjectLists",
@@ -6557,23 +6578,41 @@ def compare_obs(ref, cand, frames, schema_name="sm64", cfg=None):
     tol_floor = float(float_tols.get("mario_floor_height", 0.0))
     tol_ceil = float(float_tols.get("mario_ceil_height", tol_floor))
     ang_tol_cfg = int(gcfg.get("angle_tolerance", 4))
+    check_rng = 1 if "rng" in exact_fields else 0
     can_fast_obs = (
         fast is not None
         and not (cfg or {}).get("_disable_fast_obs")
         and schema_name == "sm64" and n == 4224
-        and set(exact_fields) <= {"frame", "level_area", "mario_stats", "mario_action", "mario_flags", "actor_count"}
+        and set(exact_fields) <= {"frame", "level_area", "rng", "mario_stats", "mario_action", "mario_flags", "actor_count"}
         and not win_fields
         and set(float_tols) <= {"mario_pos", "mario_vel", "mario_floor_height", "mario_ceil_height", "cam_pos", "cam_focus"}
     )
-    use_v2 = can_fast_obs and hasattr(fast, "compare_obs_sm64_fast_v2")
-    use_v1 = (not use_v2) and can_fast_obs and hasattr(fast, "compare_obs_sm64_fast") and tol_ceil == tol_floor and ang_tol_cfg == 4
-    if use_v2 or use_v1:
+    use_v3 = can_fast_obs and hasattr(fast, "compare_obs_sm64_fast_v3")
+    use_v2 = (not use_v3) and can_fast_obs and (not check_rng) and hasattr(fast, "compare_obs_sm64_fast_v2")
+    use_v1 = (not use_v3) and (not use_v2) and can_fast_obs and (not check_rng) and hasattr(fast, "compare_obs_sm64_fast") and tol_ceil == tol_floor and ang_tol_cfg == 4
+    if use_v3 or use_v2 or use_v1:
         out_pass = ctypes.c_int(0)
         out_failed = ctypes.c_int(0)
         out_first = ctypes.c_int(-1)
         out_score = ctypes.c_double(0.0)
         out_drift = ctypes.c_double(0.0)
-        if use_v2:
+        if use_v3:
+            rc = fast.compare_obs_sm64_fast_v3(
+                ref, cand, int(frames),
+                float(float_tols.get("mario_pos", 0.0)),
+                float(float_tols.get("mario_vel", 0.0)),
+                tol_floor,
+                tol_ceil,
+                float(float_tols.get("cam_pos", 0.0)),
+                float(float_tols.get("cam_focus", 0.0)),
+                ang_tol_cfg,
+                float(actor_tol) if actor_tol is not None else -1.0,
+                float(actor_radius),
+                check_rng,
+                ctypes.byref(out_pass), ctypes.byref(out_failed),
+                ctypes.byref(out_first), ctypes.byref(out_score), ctypes.byref(out_drift),
+            )
+        elif use_v2:
             rc = fast.compare_obs_sm64_fast_v2(
                 ref, cand, int(frames),
                 float(float_tols.get("mario_pos", 0.0)),
@@ -6909,6 +6948,28 @@ def _get_fast_video():
                         ctypes.POINTER(ctypes.c_double),
                     ]
                     lib.compare_video_v5.restype = ctypes.c_int
+            if hasattr(lib, "compare_obs_sm64_fast_v3"):
+                lib.compare_obs_sm64_fast_v3.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.c_char_p,
+                    ctypes.c_int,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_int,
+                    ctypes.c_double,
+                    ctypes.c_double,
+                    ctypes.c_int,
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_int),
+                    ctypes.POINTER(ctypes.c_double),
+                    ctypes.POINTER(ctypes.c_double),
+                ]
+                lib.compare_obs_sm64_fast_v3.restype = ctypes.c_int
             if hasattr(lib, "compare_obs_sm64_fast_v2"):
                 lib.compare_obs_sm64_fast_v2.argtypes = [
                     ctypes.c_char_p,
@@ -9156,21 +9217,36 @@ def play_runtime_smoke(rom, out, timeout, cfg=None, executor=None):
             return {"pass": False, "status": "play_audio_silent", "scenario": mode, "scenarios": results}
         if cfg and cfg.get("contract", "sm64") == "sm64" and "sp_aud_dma_writes" in result and int(result["sp_aud_dma_writes"]) == 0:
             return {"pass": False, "status": "play_audio_dma_silent", "scenario": mode, "scenarios": results}
-        # F-04: Reject gutted/blank/frozen 3D rendering in PLAY=1 retail smoke
-        if "play_rdp_triangles" in result and int(result["play_rdp_triangles"]) < 100:
+        # F-04: Reject gutted/blank/frozen 3D rendering in PLAY=1 retail smoke (full + second-half)
+        if "play_rdp_triangles" in result and int(result["play_rdp_triangles"]) < 10000:
             return {"pass": False, "status": "play_video_no_3d", "scenario": mode,
                     "play_rdp_triangles": result.get("play_rdp_triangles"),
-                    "detail": "PLAY=1 ROM rendered fewer than 100 3D RDP triangles over 2,000 VI fields",
+                    "detail": "PLAY=1 ROM rendered fewer than 10,000 3D RDP triangles over 2,000 VI fields",
+                    "scenarios": results}
+        if "play_late_rdp_triangles" in result and int(result["play_late_rdp_triangles"]) < 2000:
+            return {"pass": False, "status": "play_video_frozen_3d", "scenario": mode,
+                    "play_late_rdp_triangles": result.get("play_late_rdp_triangles"),
+                    "detail": "PLAY=1 ROM froze/suppressed 3D RDP rendering in the second half of the 2,000-VI-field run",
+                    "scenarios": results}
+        if "play_video_changes" in result and int(result["play_video_changes"]) < 200:
+            return {"pass": False, "status": "play_video_stalled", "scenario": mode,
+                    "play_video_changes": result.get("play_video_changes"),
+                    "detail": "PLAY=1 ROM had fewer than 200 framebuffer updates over 2,000 VI fields",
+                    "scenarios": results}
+        if "play_late_video_changes" in result and int(result["play_late_video_changes"]) < 100:
+            return {"pass": False, "status": "play_video_late_stalled", "scenario": mode,
+                    "play_late_video_changes": result.get("play_late_video_changes"),
+                    "detail": "PLAY=1 ROM froze framebuffer updates in the second half of the 2,000-VI-field run",
                     "scenarios": results}
         if "play_final_nonblack_frac" in result and float(result["play_final_nonblack_frac"]) < 0.05:
             return {"pass": False, "status": "play_video_blank", "scenario": mode,
                     "play_final_nonblack_frac": result.get("play_final_nonblack_frac"),
                     "detail": "PLAY=1 final framebuffer is >95% black (retail rendering suppressed)",
                     "scenarios": results}
-        if "play_final_unique_rgb555" in result and int(result["play_final_unique_rgb555"]) < 16:
+        if "play_final_unique_rgb555" in result and int(result["play_final_unique_rgb555"]) < 64:
             return {"pass": False, "status": "play_video_degenerate", "scenario": mode,
                     "play_final_unique_rgb555": result.get("play_final_unique_rgb555"),
-                    "detail": "PLAY=1 final framebuffer has <16 distinct colors (retail rendering gutted)",
+                    "detail": "PLAY=1 final framebuffer has <64 distinct colors (retail rendering gutted)",
                     "scenarios": results}
     different = results["idle"]["play_final_video_hash"] != results["controller"]["play_final_video_hash"]
     return {"pass": different, "status": "completed" if different else "no_controller_response",

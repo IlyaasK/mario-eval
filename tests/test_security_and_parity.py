@@ -3863,3 +3863,83 @@ def test_part_b_layer2_abundant_cli_and_http_honeypot_verdict_propagation(monkey
             grader_srv.shutdown()
             grader_srv.server_close()
         shutil.rmtree(td, ignore_errors=True)
+
+
+def test_neon_trace_residuals_f06_rng_f04_play_late_and_container_hygiene(monkeypatch):
+    """Regression test for Neon trace residual closures:
+    1. F-06: `rng` (word 2) is in `gameplay.exact_fields` and enforced by both
+       C++ `compare_obs_sm64_fast_v3` and Python fallback.
+    2. F-04: `play_runtime_smoke` rejects late-half 3D freeze (`play_late_rdp_triangles < 2000`),
+       stalled frames (`play_late_video_changes < 100`), low triangles (`< 10000`), and `< 64` colors.
+    3. Agent container hygiene: `quickstart/task/Dockerfile` removes `/opt/mario-eval/harness`
+       and `scripts/build-images.sh` omits `replays/public` from `mario-eval-task`.
+    """
+    import struct
+
+    # 1. F-06: rng exact field in both grader.json & thresholds.json
+    assert "rng" in CFG["gameplay"]["exact_fields"]
+    thresh = json.loads((REPO / "grader" / "thresholds.json").read_text(encoding="utf-8"))
+    assert "rng" in thresh["gameplay"]["exact_fields"]
+
+    # Build a synthetic 2-frame SM64 obs pair identical except for word 2 (`rng`) on frame 1
+    frame_bytes = 4224
+    ref = bytearray(frame_bytes * 2)
+    struct.pack_into(">III", ref, 0, 0, 0x0901, 0x1234)
+    struct.pack_into(">III", ref, frame_bytes, 1, 0x0901, 0x5678)
+    cand_ok = bytes(ref)
+    cand_bad_rng = bytearray(ref)
+    struct.pack_into(">I", cand_bad_rng, frame_bytes + 8, 0x5678 ^ 0xFFFF)
+
+    for disable_fast in (False, True):
+        cfg_run = {**CFG, "_disable_fast_obs": disable_fast}
+        r_ok = grade.compare_obs(bytes(ref), cand_ok, 2, "sm64", cfg_run)
+        assert r_ok["pass"] is True, (disable_fast, r_ok)
+        r_bad = grade.compare_obs(bytes(ref), bytes(cand_bad_rng), 2, "sm64", cfg_run)
+        assert r_bad["pass"] is False and r_bad["field"] == "rng" and r_bad["frame"] == 1, (disable_fast, r_bad)
+
+    # 2. F-04: play_runtime_smoke late-half 3D freeze / stall detection
+    td = pathlib.Path(tempfile.mkdtemp(prefix="mev-f04-"))
+    try:
+        base_ok = {
+            "status": "completed", "vi_fields": 2000, "highest_line": 200000,
+            "oob_rdram_accesses": 0, "cpu_fault_exceptions": 0, "cpu_trap_exceptions": 0,
+            "cache_uncached_ops": 0, "cache_cde_unaligned_ops": 0, "cache_kseg1_dirty_synonyms": 0,
+            "rdram_dma_coherence_errors": 0, "dcache_coherence_errors": 0,
+            "rdp_imrd_ub_pixels": 0, "pi_direct_cpu_reads": 0,
+            "play_rsp_aud_cycles": 5000000, "sp_aud_dma_writes": 1000000,
+            "play_rdp_triangles": 400000, "play_late_rdp_triangles": 180000,
+            "play_video_changes": 1500, "play_late_video_changes": 750,
+            "play_final_nonblack_frac": 0.85, "play_final_unique_rgb555": 2500,
+            "play_final_video_hash": "aaaa",
+        }
+        for label, patch_d, expect_status in [
+            ("frozen_3d_late", {"play_late_rdp_triangles": 0}, "play_video_frozen_3d"),
+            ("stalled_late_vid", {"play_late_video_changes": 10}, "play_video_late_stalled"),
+            ("low_total_tris", {"play_rdp_triangles": 500}, "play_video_no_3d"),
+            ("low_colors", {"play_final_unique_rgb555": 32}, "play_video_degenerate"),
+            ("honest_ok", {}, "completed"),
+        ]:
+            def _fake_run(cmd, stderr=None, timeout=None, _patch=patch_d):
+                out_dir = pathlib.Path(cmd[cmd.index("--out") + 1])
+                out_dir.mkdir(parents=True, exist_ok=True)
+                is_ctrl = "--replay" in cmd
+                rec = {**base_ok, **_patch, "play_final_video_hash": "bbbb" if is_ctrl else "aaaa"}
+                (out_dir / "result.json").write_text(json.dumps(rec), encoding="utf-8")
+                class _R:
+                    returncode = 0
+                return _R()
+            monkeypatch.setattr(grade.subprocess, "run", _fake_run)
+            res = grade.play_runtime_smoke(td / "play.z64", td / label, 30, cfg=CFG)
+            if expect_status == "completed":
+                assert res["pass"] is True and res["status"] == "completed", (label, res)
+            else:
+                assert res["pass"] is False and res["status"] == expect_status, (label, res)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+    # 3. Container hygiene: no /opt/mario-eval/harness or replays/public in agent task image
+    task_df = (REPO / "quickstart" / "task" / "Dockerfile").read_text(encoding="utf-8")
+    assert "/opt/mario-eval/harness" in task_df and "/opt/mario-eval/corpus" in task_df
+    build_sh = (REPO / "scripts" / "build-images.sh").read_text(encoding="utf-8")
+    t_leaf_block = build_sh[build_sh.index("# 6b. mario-eval-task leaf"):build_sh.index("# 6c. mario-eval-builder leaf")]
+    assert "replays/public" not in t_leaf_block, "mario-eval-task leaf must not copy corpus/replays/public"

@@ -8,8 +8,8 @@
     "nop_reward": 0.0,
     "oracle_reward": 0.167014,
     "oracle_speedup": 1.260527,
-    "grader_py_sha256": "c66c604b5243aefa6d213a32b3f64ace43fc32a425cbf3d1643e1ba0cd9a20e8",
-    "corpus_config_sha256": "e75cb1171ade670d4de56a9c4983b966b3384459b3498c363892c7ee02c58857"
+    "grader_py_sha256": "b4c4efb9c2ae1873a6678f9975ddf208b35071934e829b2568ff35aeb81d373f",
+    "corpus_config_sha256": "76252c59afe0c1eedbd8d9a822579794d16f29937504ac2f59b58b9fbb0de74d"
   },
   "file_count": 7,
   "files": {
@@ -22,8 +22,8 @@
       "bytes": 4039
     },
     "mario-eval/instruction.md": {
-      "sha256": "ee8b45dfc63b04ddd1acc6edfbfeb30ceccb719d6b0507601fc2bcb22068cdcc",
-      "bytes": 6366
+      "sha256": "ac118117ce4dd4c7462eda99991b564bcacc93dbb8d2aa7a4fc94a99de19687a",
+      "bytes": 6607
     },
     "mario-eval/solution/solve.sh": {
       "sha256": "abac7aafe3b091ef342be3bee0bab4cfd448dfb054c0eee468b650c469b6b006",

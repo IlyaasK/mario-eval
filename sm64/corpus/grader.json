@@ -354,6 +354,7 @@
     "exact_fields": [
       "frame",
       "level_area",
+      "rng",
       "mario_stats",
       "mario_action",
       "mario_flags",

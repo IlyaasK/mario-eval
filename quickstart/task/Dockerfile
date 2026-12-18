@@ -8,7 +8,7 @@ ARG BASE_IMAGE=mario-eval-task-base:latest
 FROM ${BASE_IMAGE}
 
 USER root
-RUN rm -rf /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/reference /opt/mario-eval/corpus
+RUN rm -rf /opt/mario-eval/grader /opt/mario-eval/tools /opt/mario-eval/reference /opt/mario-eval/corpus /opt/mario-eval/harness
 COPY --chown=root:root rootfs/ /
 RUN install -d -o 1000 -g 1000 /home/agent/.gemini/config /home/agent/.config/opencode /home/agent/.kimi-code
 

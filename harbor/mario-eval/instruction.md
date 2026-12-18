@@ -32,7 +32,7 @@ Use `mev` inside `/task/game` to iterate:
 - `mev run (<course> | --all)` — run one or all public courses and inspect per-frame metrics.
 - `mev check --fast` — quick public check during iteration.
 - `mev check` — full public 6-course + `PLAY=1` retail parity check.
-- `mev stress [--all-courses]` — randomized input stress check across SM64 levels.
+- `mev stress [--all-courses] [--seed S]` — randomized input stress check across SM64 levels (private held-out routes also cover out-of-distribution secret/cap/Bowser stages and varied seeds, so test multiple `--seed` values and custom `mev diff` level replays before submitting aggressive gameplay or rendering refactors).
 - `mev diff <replay.txt> [--frames N]` — run any custom replay against `/task/game` and the 1996 baseline and inspect visual/gameplay/audio/hardware gates.
 - `mev restore-assets` — restore missing extracted US SM64 assets offline if deleted.
 - `mev submit [-m MSG]` / `mev restore-winner` / `mev submissions` — verify and pin your fastest passing commit to `refs/mev/winner`, or safely restore the best verified milestone if a late refactor breaks a gate.

@@ -99,6 +99,8 @@ struct Runner : ares::Platform {
   std::vector<Pad> replay;
 
   u64 playField = 0, videoFields = 0, videoChanges = 0;
+  u64 lateVideoChanges = 0, lateStartTriangles = 0;
+  bool lateMarked = false;
   u64 videoHash = 0;
   double playFinalNonblackFrac = 0.0;
   u32 playFinalUniqueRgb555 = 0;
@@ -171,7 +173,10 @@ struct Runner : ares::Platform {
         if(!(seen[key >> 6] & bit)) { seen[key >> 6] |= bit; unique++; }
       }
     }
-    if(videoFields++ && hash != videoHash) videoChanges++;
+    if(videoFields++ && hash != videoHash) {
+      videoChanges++;
+      if(playField >= opt.playFields / 2) lateVideoChanges++;
+    }
     videoHash = hash;
     playFinalNonblackFrac = static_cast<double>(nonblack) / static_cast<double>(static_cast<u64>(width) * height);
     playFinalUniqueRgb555 = unique;
@@ -369,8 +374,10 @@ struct Runner : ares::Platform {
     if(opt.playFields) {
       r << ",\"play_video_fields\":" << videoFields
         << ",\"play_video_changes\":" << videoChanges
+        << ",\"play_late_video_changes\":" << lateVideoChanges
         << ",\"play_rsp_aud_cycles\":" << N64::rsp.profile.audCycles
         << ",\"play_rdp_triangles\":" << N64::rdp.profile.triangles
+        << ",\"play_late_rdp_triangles\":" << (lateMarked ? (N64::rdp.profile.triangles - lateStartTriangles) : 0)
         << ",\"play_final_nonblack_frac\":" << playFinalNonblackFrac
         << ",\"play_final_unique_rgb555\":" << playFinalUniqueRgb555
         << ",\"play_final_video_hash\":\"" << std::hex << videoHash << std::dec << "\"";
@@ -544,6 +551,10 @@ auto nall::main(Arguments arguments) -> void {
   u64 bootHangFields = std::min<u64>(opt.maxFields, 450);
   std::string status = "completed";
   while(opt.playFields ? fields < opt.playFields : runner.frame < opt.frames) {
+    if(opt.playFields && !runner.lateMarked && fields >= opt.playFields / 2) {
+      runner.lateMarked = true;
+      runner.lateStartTriangles = N64::rdp.profile.triangles;
+    }
     runner.playField = fields;
     runner.root->run();
     fields++;

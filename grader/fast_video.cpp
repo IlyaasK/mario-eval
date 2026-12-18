@@ -1078,7 +1078,7 @@ static bool kuhn_augment(
 // big-endian mev_obs_t records (1056 32-bit words per frame, 256 actor slots).
 // When out_pass == 0, out_first_fail_frame identifies the exact first failing frame
 // so Python only decodes that single frame to format human-readable failure details.
-extern "C" int compare_obs_sm64_fast_v2(
+extern "C" int compare_obs_sm64_fast_v3(
     const uint8_t* ref_buf,
     const uint8_t* cand_buf,
     int frames,
@@ -1091,6 +1091,7 @@ extern "C" int compare_obs_sm64_fast_v2(
     int angle_tolerance,
     double actor_tol,
     double actor_radius,
+    int check_rng,
     int* out_pass,
     int* out_failed_frames,
     int* out_first_fail_frame,
@@ -1146,10 +1147,11 @@ extern "C" int compare_obs_sm64_fast_v2(
         bool frame_exact_ok = true;
         bool frame_failed = false;
 
-        // Exact fields: frame (w0), level_area (w1), mario_action (w4),
-        // mario_flags (w6), mario_stats[4] (w20..23), actor_count (w31).
+        // Exact fields: frame (w0), level_area (w1), optional rng (w2),
+        // mario_action (w4), mario_flags (w6), mario_stats[4] (w20..23), actor_count (w31).
         if (be32(rf + 0 * 4) != be32(cf + 0 * 4) ||
             be32(rf + 1 * 4) != be32(cf + 1 * 4) ||
+            (check_rng && be32(rf + 2 * 4) != be32(cf + 2 * 4)) ||
             be32(rf + 4 * 4) != be32(cf + 4 * 4) ||
             be32(rf + 6 * 4) != be32(cf + 6 * 4) ||
             std::memcmp(rf + 20 * 4, cf + 20 * 4, 16) != 0 ||
@@ -1278,6 +1280,35 @@ extern "C" int compare_obs_sm64_fast_v2(
     *out_gameplay_score = std::round((score_sum / static_cast<double>(frames)) * 1e6) / 1e6;
     *out_max_pos_drift = std::round(worst_drift * 1e4) / 1e4;
     return 0;
+}
+
+extern "C" int compare_obs_sm64_fast_v2(
+    const uint8_t* ref_buf,
+    const uint8_t* cand_buf,
+    int frames,
+    double tol_mario_pos,
+    double tol_mario_vel,
+    double tol_floor_height,
+    double tol_ceil_height,
+    double tol_cam_pos,
+    double tol_cam_focus,
+    int angle_tolerance,
+    double actor_tol,
+    double actor_radius,
+    int* out_pass,
+    int* out_failed_frames,
+    int* out_first_fail_frame,
+    double* out_gameplay_score,
+    double* out_max_pos_drift
+) {
+    return compare_obs_sm64_fast_v3(
+        ref_buf, cand_buf, frames,
+        tol_mario_pos, tol_mario_vel, tol_floor_height, tol_ceil_height,
+        tol_cam_pos, tol_cam_focus, angle_tolerance, actor_tol, actor_radius,
+        0,
+        out_pass, out_failed_frames, out_first_fail_frame,
+        out_gameplay_score, out_max_pos_drift
+    );
 }
 
 extern "C" int compare_obs_sm64_fast(

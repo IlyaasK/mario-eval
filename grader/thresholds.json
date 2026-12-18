@@ -38,7 +38,7 @@
     "min_sp_aud_dma_ratio": 0.9
   },
   "gameplay": {
-    "exact_fields": ["frame", "level_area", "mario_stats", "mario_action", "mario_flags", "actor_count"],
+    "exact_fields": ["frame", "level_area", "rng", "mario_stats", "mario_action", "mario_flags", "actor_count"],
     "float_tolerances": {
       "mario_pos": 0.01,
       "mario_vel": 0.01,
