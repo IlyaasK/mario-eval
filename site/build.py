@@ -1920,7 +1920,7 @@ def harbor_chart(runs):
         f'<b>{r["speedup"]:.3f}×</b></div>' for r in valid
     )
     return f"""<div class="box">
-<div class="box-title">Harbor v6.3 · Final speedup</div>
+<div class="box-title">Harbor v6.3–v6.7.1 · Final speedup</div>
 <div class="harbor-bars" style="--gcc:{(gcc - 1) / scale * 100:.2f}%">{bars}</div>
 <p>1996 build: 1.000× at left · <span style="color:var(--amber)">gold line: GCC -O2 ({gcc:.3f}×)</span></p>
 <p>{len(valid)} of {len(runs)} passed · <a href="{BASE}/leaderboard/">All results and failed gates &rarr;</a></p></div>"""
@@ -1940,16 +1940,14 @@ def harbor_results(runs):
                     f'<td class="num">{r["vs_o2_speedup"]:.3f}×</td><td class="num">{r["cost_saved"]:.1%}</td>'
                     f'<td class="num">{sections["heldout_scripted"]:.3f}×</td>'
                     f'<td class="num">{sections["heldout_mash"]:.3f}×</td></tr>')
-    return f"""<p>December 8–11, 2026 · One 24-hour slot per model and harness, with 23h40m budgeted for agent work.
+    return f"""<p>December 8–18, 2026 · Dec 8–11 v6.3 runs received one 24-hour slot (23h40m agent work); GPT-6.3 Astra (medium) ran on hardened Harbor v6.7.1 (with stricter RNG &amp; late PLAY=1 gates and active honeypot traps armed) until its ChatGPT 5-hour usage window ended at 3h29m.
 Only the final submission counts. Speedup is relative to the 1996 build unless marked otherwise.</p>
 <div class="harbor-table"><table><thead><tr><th>Model / harness</th><th class="num">Speedup</th>
 <th class="num">vs GCC -O2</th><th class="num">Cost saved</th><th class="num">Scripted</th>
 <th class="num">Random</th></tr></thead><tbody>{"".join(rows + failures)}</tbody></table></div>
-<div class="box"><div class="box-title">What separated the top two?</div>
-<p>Inkling 2 Small won the scripted split. Nemotron 3.5 Super VL gained enough on random inputs to finish
-0.48% ahead overall. With one trial each, we can’t tell whether the order would repeat.</p>
-<p>Both invalid entries passed public checks. Neon diverged on Mario’s position; Ultra failed to match an actor.
-Neither receives credit for speed on a game that diverges from the reference.</p>
+<div class="box"><div class="box-title">Highlights &amp; held-out generalization</div>
+<p>GPT-6.3 Astra (medium) reached <b>1.671×</b> (1.304× vs GCC -O2, 40.2% frame cost saved) in 3h29m under stricter v6.7.1 gates, generalizing higher on unseen held-out routes (1.665× scripted, 1.691× random) than public dev courses (1.648×) with 102/102 valid dev checks and 0 honeypot/security events.</p>
+<p>Among the 24-hour v6.3 runs, Inkling 2 Small won the scripted split while Nemotron 3.5 Super VL gained enough on random inputs to finish 0.48% ahead overall (1.434× vs 1.428×). Both invalid entries passed public checks: Gemini 4 Neon (xhigh) reached 1.836× effective speedup on passing routes before diverging on held-out Mario position, audio, and video; Nemotron 3 Ultra failed to match an actor. Neither receives credit for speed on a diverging game.</p>
 <p><a href="{REPO}/blob/main/results/harbor-v6.3.json">Downloadable grades and hardware profiles &rarr;</a></p></div>"""
 
 
@@ -1963,8 +1961,8 @@ def build_index(out, board, sm64_rows, post_items, clips, runs):
     <p>We give AI coding agents the C source of Super Mario 64, N64 hardware specs, and 24 hours to make it run as fast as
     possible on an original 4&nbsp;MB console, without changing the game. Every frame is costed on an instrumented N64 emulator
     and checked against the 1996 game.</p>
-    <p>December 2026 · Ten Harbor trials, one per model and harness. Seven beat a compiler-only GCC -O2 build.
-    The best valid submission cut estimated frame cost by {runs[0]["cost_saved"]:.1%}.</p>
+    <p>December 2026 · Eleven Harbor trials across v6.3 and v6.7.1. Eight beat a compiler-only GCC -O2 build.
+    The best valid submission (GPT-6.3 Astra medium, 3h29m) cut estimated frame cost by {runs[0]["cost_saved"]:.1%}.</p>
     <div class="hero-btns"><a class="px-btn primary" href="{BASE}/leaderboard/">Leaderboard</a>
     <a class="px-btn" href="{BASE}/watch/">Watch</a><a class="px-btn" href="{BASE}/blog/">Blog</a></div>
   </div>
@@ -2289,7 +2287,7 @@ def pareto_explorer_html(board):
 
 def build_leaderboard(out, board, sm64_rows, agent_runs, runs):
     body = f"""<div class="col">
-<h1 class="px-h">Leaderboard · Harbor v6.3</h1>
+<h1 class="px-h">Leaderboard · Harbor v6.3–v6.7.1</h1>
 <p class="muted">Six public routes gate correctness. Twenty private scripted routes count for 75% and six random-input routes for 25%.</p>
 {harbor_results(runs)}
 <details class="archive" id="v5"><summary>v5.0 archive · {board["routes"]} routes, separate grading protocol</summary>
