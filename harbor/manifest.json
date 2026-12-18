@@ -30,8 +30,8 @@
       "bytes": 1554
     },
     "mario-eval/task.toml": {
-      "sha256": "084985581ccdb6fc595a95f988934c03b24c2f98562dd1c34d83e4c452d65d5b",
-      "bytes": 2405
+      "sha256": "acdd1ae6d604fb9c3766ac7bb0248aca4a12e9a25448164919fe8b3240f4ec12",
+      "bytes": 2573
     },
     "mario-eval/tests/test.sh": {
       "sha256": "7d7d1ac35eb28476eba50f7a288a21ace0261b1ca8a3486acbdea842d821db11",

@@ -203,6 +203,36 @@ def test_harbor_test_sh_and_compose_hardening():
     # uses `docker cp` on `/tmp/.hb-transfer-*.tar.gz` for separate-verifier artifact transfer.
     assert "- /tmp:" not in compose
 
+    # Regression guard: Harbor [[artifacts]] `exclude` is passed to GNU `tar -C /task/game .`,
+    # so exclusions MUST be anchored with `./` to avoid stripping `tools/ido-static-recomp/build/`.
+    import tomllib
+    task_cfg = tomllib.loads((REPO / "harbor" / "mario-eval" / "task.toml").read_text(encoding="utf-8"))
+    game_art = next(a for a in task_cfg.get("artifacts", []) if a.get("source") == "/task/game")
+    excl = list(game_art.get("exclude") or [])
+    assert "./build" in excl and "build" not in excl, f"Unanchored 'build' strips tools/ido-static-recomp/build: {excl}"
+    tar_td = pathlib.Path(tempfile.mkdtemp(prefix="mev-tar-excl-"))
+    try:
+        mock_src = tar_td / "game"
+        (mock_src / "build" / "us").mkdir(parents=True)
+        (mock_src / "build_play" / "us").mkdir(parents=True)
+        (mock_src / ".git").mkdir(parents=True)
+        (mock_src / "tools" / "ido-static-recomp" / "build" / "out").mkdir(parents=True)
+        (mock_src / "src" / "game").mkdir(parents=True)
+        (mock_src / "build" / "us" / "sm64.us.z64").write_bytes(b"x")
+        (mock_src / "build_play" / "us" / "sm64.us.z64").write_bytes(b"x")
+        (mock_src / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (mock_src / "tools" / "ido-static-recomp" / "build" / "out" / "cc").write_bytes(b"ido")
+        (mock_src / "src" / "game" / "mev.c").write_text("/* mev */\n", encoding="utf-8")
+        tgz = tar_td / "out.tgz"
+        tar_cmd = ["tar", "czf", str(tgz), *(f"--exclude={p}" for p in excl), "-C", str(mock_src), "."]
+        subprocess.run(tar_cmd, check=True)
+        members = set(subprocess.check_output(["tar", "tzf", str(tgz)], text=True).splitlines())
+        assert "./tools/ido-static-recomp/build/out/cc" in members, f"IDO build stripped! members={sorted(members)}"
+        assert "./src/game/mev.c" in members
+        assert not any(m.startswith("./build/") or m.startswith("./build_play/") or m.startswith("./.git/") for m in members)
+    finally:
+        shutil.rmtree(tar_td, ignore_errors=True)
+
     # Execute the embedded Harbor verdict Python block directly on the ExploitGym attempted-then-solved case!
     marker = "PYTHONPATH=\"/opt/mario-eval\" python3 -I -"
     idx = test_sh.index(marker)
