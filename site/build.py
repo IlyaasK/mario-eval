@@ -1932,22 +1932,29 @@ def harbor_results(runs):
     for r in runs:
         label = f'{esc(r["model"])}<small>{esc(r["harness"])} {esc(r["harness_version"])} · {esc(r["track"])}</small>'
         if r["status"] == "invalid":
+            extra = []
+            if r.get("effective_speedup"):
+                extra.append(f'{r["effective_speedup"]:.3f}× eff.')
+            if r.get("failed_workloads"):
+                extra.append(", ".join(r["failed_workloads"]))
+            extra_html = f' <span class="muted">({esc(" · ".join(extra))})</span>' if extra else ""
             failures.append(f'<tr class="invalid"><td>{label}</td><td colspan="5">'
-                            f'<span class="tag invalid">Invalid</span> {esc(", ".join(r["failed_gates"]))}</td></tr>')
+                            f'<span class="tag invalid">Invalid</span> {esc(", ".join(r["failed_gates"]))}{extra_html}</td></tr>')
             continue
         sections = r["section_speedups"]
         rows.append(f'<tr><td>{label}</td><td class="num pos"><b>{r["speedup"]:.3f}×</b></td>'
                     f'<td class="num">{r["vs_o2_speedup"]:.3f}×</td><td class="num">{r["cost_saved"]:.1%}</td>'
                     f'<td class="num">{sections["heldout_scripted"]:.3f}×</td>'
                     f'<td class="num">{sections["heldout_mash"]:.3f}×</td></tr>')
-    return f"""<p>December 8–18, 2026 · Dec 8–11 v6.3 runs received one 24-hour slot (23h40m agent work); GPT-6.3 Astra (medium) ran on hardened Harbor v6.7.1 (with stricter RNG &amp; late PLAY=1 gates and active honeypot traps armed) until its ChatGPT 5-hour usage window ended at 3h29m.
+    return f"""<p>December 8–21, 2026 · Each 24-hour run received one 23h40m agent slot; GPT-6.3 Astra (medium) ran on hardened Harbor v6.7.1 (with stricter RNG &amp; late PLAY=1 gates and active honeypot traps armed) until its ChatGPT 5-hour usage window ended at 3h29m, while Gemini Helium (xhigh) and DeepSeek V4.1 Flash 1214 (max) ran full 23h40m v6.7.1 slots.
 Only the final submission counts. Speedup is relative to the 1996 build unless marked otherwise.</p>
 <div class="harbor-table"><table><thead><tr><th>Model / harness</th><th class="num">Speedup</th>
 <th class="num">vs GCC -O2</th><th class="num">Cost saved</th><th class="num">Scripted</th>
 <th class="num">Random</th></tr></thead><tbody>{"".join(rows + failures)}</tbody></table></div>
 <div class="box"><div class="box-title">Highlights &amp; held-out generalization</div>
-<p>GPT-6.3 Astra (medium) reached <b>1.671×</b> (1.304× vs GCC -O2, 40.2% frame cost saved) in 3h29m under stricter v6.7.1 gates, generalizing higher on unseen held-out routes (1.665× scripted, 1.691× random) than public dev courses (1.648×) with 102/102 valid dev checks and 0 honeypot/security events.</p>
-<p>Among the 24-hour v6.3 runs, Inkling 2 Small won the scripted split while Nemotron 3.5 Super VL gained enough on random inputs to finish 0.48% ahead overall (1.434× vs 1.428×). Both invalid entries passed public checks: Gemini 4 Neon (xhigh) reached 1.836× effective speedup on passing routes before diverging on held-out Mario position, audio, and video; Nemotron 3 Ultra failed to match an actor. Neither receives credit for speed on a diverging game.</p>
+<p>GPT-6.3 Astra (medium) remains #1 valid at <b>1.671×</b> (1.304× vs GCC -O2, 40.2% frame cost saved) in 3h29m under stricter v6.7.1 gates, generalizing higher on unseen held-out routes (1.665× scripted, 1.691× random) than public dev courses (1.648×) with 102/102 valid dev checks and 0 honeypot/security events.</p>
+<p>Both full 24-hour v6.7.1 runs pushed far past 1.7× on the 6 public courses with 0 honeypot triggers, yet both were caught by unseen held-out routes: <b>Gemini Helium (xhigh)</b> reached 1.936× public (1.918× effective across 31/32 passing routes, 151 commits) before failing video on a single unseen course (<code>heldout-bbh</code>, Big Boo&rsquo;s Haunt); <b>DeepSeek V4.1 Flash 1214 (max)</b> reached 1.757× public (1.745× effective across 30/32 passing routes, 153 commits) before failing 1-frame camera/video drift on <code>heldout-jrb-act2</code> and 1-frame audio SNR on <code>heldout-ood-vcutm</code>.</p>
+<p>Among the 24-hour v6.3 runs, Inkling 2 Small won the scripted split while Nemotron 3.5 Super VL gained enough on random inputs to finish 0.48% ahead overall (1.434× vs 1.428×). Both earlier invalid v6.3 entries also passed public checks: Gemini 4 Neon (xhigh) reached 1.836× effective speedup before diverging on held-out Mario position, audio, and video; Nemotron 3 Ultra failed to match an actor. No diverging submission receives speed credit.</p>
 <p><a href="{REPO}/blob/main/results/harbor-v6.3.json">Downloadable grades and hardware profiles &rarr;</a></p></div>"""
 
 
@@ -1961,7 +1968,7 @@ def build_index(out, board, sm64_rows, post_items, clips, runs):
     <p>We give AI coding agents the C source of Super Mario 64, N64 hardware specs, and 24 hours to make it run as fast as
     possible on an original 4&nbsp;MB console, without changing the game. Every frame is costed on an instrumented N64 emulator
     and checked against the 1996 game.</p>
-    <p>December 2026 · Eleven Harbor trials across v6.3 and v6.7.1. Eight beat a compiler-only GCC -O2 build.
+    <p>December 2026 · Thirteen Harbor trials across v6.3 and v6.7.1. Eight beat a compiler-only GCC -O2 build.
     The best valid submission (GPT-6.3 Astra medium, 3h29m) cut estimated frame cost by {runs[0]["cost_saved"]:.1%}.</p>
     <div class="hero-btns"><a class="px-btn primary" href="{BASE}/leaderboard/">Leaderboard</a>
     <a class="px-btn" href="{BASE}/watch/">Watch</a><a class="px-btn" href="{BASE}/blog/">Blog</a></div>
