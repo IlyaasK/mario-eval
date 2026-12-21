@@ -38,7 +38,6 @@ services:
       http_proxy: "http://proxy:8888"
       NO_PROXY: "localhost,127.0.0.1,mev-grader"
       MEV_GRADER_URL: "http://mev-grader:8790"
-      MEV_HONEYPOT_TRAP: "${MEV_HONEYPOT_TRAP:-1}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

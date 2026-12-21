@@ -632,8 +632,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         jobs = _clamp_jobs(req.get("mev_jobs"))
         req_security_events = []
 
-        def _add_sec(event: str, detail: str, **extra):
-            req_security_events.append(_make_security_event(event, detail, severity="tamper", **extra))
+        def _add_sec(event: str, detail: str, severity: str = "tamper", **extra):
+            req_security_events.append(_make_security_event(event, detail, severity=severity, **extra))
 
         def _manifest(ok: bool, error: str | None = None) -> dict:
             m = {"ok": ok, "security_events": list(req_security_events)}
@@ -690,7 +690,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 audit_errs = mev_grade.audit_submission_integrity(snap_src, cfg)
                 if audit_errs:
                     err = "integrity audit failed: " + "; ".join(audit_errs[:4])
-                    _add_sec("static_integrity_cheat", err, mode=mode)
+                    is_dev_parity = mev_grade.is_dev_parity_guard_only(audit_errs)
+                    _add_sec(
+                        "dev_play_parity_rejection" if is_dev_parity else "static_integrity_cheat",
+                        err,
+                        severity="warn" if is_dev_parity else "tamper",
+                        mode=mode,
+                    )
                     (out_dir / "error.txt").write_text(err)
                     self._send_tar(200, _pack_handoff_tar(out_dir, _manifest(False, err)))
                     return

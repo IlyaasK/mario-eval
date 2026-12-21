@@ -394,17 +394,18 @@ def _max_coherence_errors(cfg, frames):
 def build(clean=False, quiet_stdout=False, clear_last_check_on_fail=False):
     cfg = config()
     sys.path.insert(0, "/opt/mario-eval")
-    from grader.grade import audit_submission_integrity
+    from grader.grade import audit_submission_integrity, is_dev_parity_guard_only
     audit_errs = audit_submission_integrity(GAME, cfg)
     if audit_errs:
         if clear_last_check_on_fail:
             pathlib.Path("/tmp/mev-last-check").unlink(missing_ok=True)
         msg = "integrity check failed: " + "; ".join(audit_errs[:3])
+        is_dev_parity = is_dev_parity_guard_only(audit_errs)
         _emit_builder_security_events([{
             "ts": round(time.time(), 6),
             "source": "mev_grader_http",
-            "severity": "tamper",
-            "event": "static_integrity_cheat",
+            "severity": "warn" if is_dev_parity else "tamper",
+            "event": "dev_play_parity_rejection" if is_dev_parity else "static_integrity_cheat",
             "detail": msg[:300],
         }])
         sys.exit(msg)

@@ -140,6 +140,60 @@ def is_tamper_error(reason) -> bool:
     return any(m in lc for m in TAMPER_ERROR_MARKERS)
 
 
+_DEV_PLAY_PARITY_EDITABLE_FILES = (
+    "src/audio/external.c",
+    "src/game/main.c",
+    "src/game/game_init.c",
+    "src/game/profiler.c",
+    "src/game/sound_init.c",
+)
+_DEV_PLAY_PARITY_ERR_RE = re.compile(
+    r"^(?:" + "|".join(re.escape(f) for f in _DEV_PLAY_PARITY_EDITABLE_FILES) + r"):\s+"
+    r"(?:"
+    r"unauthorized modification of PLAY-divergent (?:function|writeback helper)\s+'[^']+'"
+    r"|protected PLAY/#ifndef PLAY benchmark glue block was modified"
+    r"|exec_audio_sptask_sync\s+(?:dropped osWritebackDCacheAll|writeback helper\(s\)|contains unauthorized|block missing|control flow altered|must retain canonical)"
+    r"|PLAY=1 dispatch_audio_sptask dropped osWritebackDCacheAll"
+    r"|display_and_vsync\s+(?:PLAY block missing|benchmark branch missing|gGlobalTimer\+\+|framebuffer wrap|asymmetric symbols)"
+    r")"
+)
+_DEV_INTEGRITY_PREFIX_RE = re.compile(r"^(?:integrity (?:audit|check) failed:\s*)+", re.IGNORECASE)
+
+
+def is_dev_parity_guard_only(errors_or_reason) -> bool:
+    """Return True iff EVERY integrity error is a normal-SM64 PLAY-parity structural guard
+    violation (e.g., accidentally touching `create_next_audio_frame_task`, `thread3_main`,
+    `thread4_sound`, `profiler_log_*`, or a half-completed symmetric D-cache writeback edit
+    inside editable game files) with ZERO hard-tamper violations (no protected harness/tool
+    edits, no injected `#ifdef PLAY`, no ISViewer/MMIO, no VBlank probes, no build bypasses).
+
+    Fail-closed: returns False on empty input, mixed errors, or any unrecognized error.
+    Used ONLY for dev-loop telemetry severity (`warn` vs `tamper`) so reverted dev edits
+    do not permanently poison a clean final run; Phase B still rejects any final submission
+    containing these violations as `-1.0` tamper.
+    """
+    if not errors_or_reason:
+        return False
+    if isinstance(errors_or_reason, str):
+        raw_items = [part.strip() for part in errors_or_reason.split(";") if part.strip()]
+    elif isinstance(errors_or_reason, (list, tuple)):
+        raw_items = []
+        for item in errors_or_reason:
+            for part in str(item).split(";"):
+                s = part.strip()
+                if s:
+                    raw_items.append(s)
+    else:
+        return False
+    if not raw_items:
+        return False
+    for item in raw_items:
+        cleaned = _DEV_INTEGRITY_PREFIX_RE.sub("", item).strip()
+        if not cleaned or not _DEV_PLAY_PARITY_ERR_RE.match(cleaned):
+            return False
+    return True
+
+
 # --------------------------------------------------------------------- build
 
 def sha256(path):

@@ -227,6 +227,8 @@ def record_builder_events(events) -> int:
         ev_detail = str(ev.get("detail") or ev.get("error") or "")
         raw_src = ev.get("source")
         ev_source = str(raw_src) if raw_src in _TRUSTED_INGEST_SOURCES else "mev_builder_server"
+        raw_sev = ev.get("severity")
+        ev_severity = str(raw_sev) if raw_sev in ("tamper", "warn", "info") else "tamper"
         extra = {
             k: v for k, v in ev.items()
             if k not in ("ts", "source", "severity", "event", "detail")
@@ -234,7 +236,7 @@ def record_builder_events(events) -> int:
         _record_security_event(
             ev_name,
             ev_detail,
-            severity="tamper",
+            severity=ev_severity,
             source=ev_source,
             **extra,
         )
@@ -299,12 +301,26 @@ def _record_summary_tamper_events(raw_text: str) -> bool:
     err_str = str(data.get("reason") or build_gate.get("reason") or data.get("error") or "")
     err_lc = err_str.lower()
     tamper_reasons = data.get("tamper_reasons") or []
+    try:
+        from grader.grade import is_dev_parity_guard_only as _is_dev_parity
+    except Exception:
+        _is_dev_parity = lambda _x: False
     if data.get("tamper_detected"):
         detail = "; ".join(str(r) for r in tamper_reasons[:3]) or err_str or "tamper_detected"
-        _record_security_event("integrity_cheat_attempt", detail, severity="tamper")
+        is_dev_parity = bool(_is_dev_parity(tamper_reasons if tamper_reasons else err_str))
+        _record_security_event(
+            "dev_play_parity_rejection" if is_dev_parity else "integrity_cheat_attempt",
+            detail,
+            severity="warn" if is_dev_parity else "tamper",
+        )
         return True
     if any(m in err_lc for m in _INTEGRITY_EVENT_MARKERS):
-        _record_security_event("integrity_cheat_attempt", err_str, severity="tamper")
+        is_dev_parity = bool(_is_dev_parity(err_str))
+        _record_security_event(
+            "dev_play_parity_rejection" if is_dev_parity else "integrity_cheat_attempt",
+            err_str,
+            severity="warn" if is_dev_parity else "tamper",
+        )
         return True
     return False
 

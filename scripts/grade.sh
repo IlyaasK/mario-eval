@@ -148,7 +148,8 @@ if in_sec_p is not None and in_sec_p.is_file() and not in_sec_p.is_symlink():
             continue
         try:
             ev = json.loads(ln)
-            if isinstance(ev, dict) and ev.get("source") in trusted and ev.get("severity", "tamper") == "tamper":
+            if isinstance(ev, dict) and ev.get("source") in trusted and ev.get("severity", "tamper") in ("tamper", "warn", "info"):
+                ev.setdefault("severity", "tamper")
                 events.append(ev)
         except ValueError:
             pass
